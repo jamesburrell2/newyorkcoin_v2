@@ -298,6 +298,8 @@ void InitScriptExecutionCache();
 /** Functions for disk access for blocks */
 bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::Params& consensusParams);
 bool ReadBlockFromDisk(CBlock& block, const CBlockIndex* pindex, const Consensus::Params& consensusParams);
+/** Read only a block's header and AuxPoW proof (if it has one), without its transactions. */
+bool ReadBlockHeaderFromDisk(CBlockHeaderAndAuxPow& header, const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 bool ReadRawBlockFromDisk(std::vector<uint8_t>& block, const FlatFilePos& pos, const CMessageHeader::MessageStartChars& message_start);
 bool ReadRawBlockFromDisk(std::vector<uint8_t>& block, const CBlockIndex* pindex, const CMessageHeader::MessageStartChars& message_start);
 
@@ -314,6 +316,9 @@ bool TestBlockValidity(BlockValidationState& state, const CChainParams& chainpar
 /** Check whether witness commitments are required for a block, and whether to enforce NULLDUMMY (BIP 147) rules.
  *  Note that transaction witness validation rules are always enforced when P2SH is enforced. */
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
+
+/** Check whether CSV (BIPs 68, 112 and 113) is active for the block after pindexPrev. */
+bool IsCSVEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 
 /** Check whether MWEB (LIPs 002-004) has activated. */
 bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);

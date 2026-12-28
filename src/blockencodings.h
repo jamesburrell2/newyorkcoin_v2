@@ -105,7 +105,7 @@ protected:
 public:
     static constexpr int SHORTTXIDS_LENGTH = 6;
 
-    CBlockHeader header;
+    CBlockHeaderAndAuxPow header;
     MWEB::Block mweb_block;
 
     // Dummy for deserialization
@@ -141,7 +141,7 @@ protected:
     size_t prefilled_count = 0, mempool_count = 0, extra_count = 0;
     const CTxMemPool* pool;
 public:
-    CBlockHeader header;
+    CBlockHeaderAndAuxPow header;
     MWEB::Block mweb_block;
 
     // Can be overriden for testing

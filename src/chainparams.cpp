@@ -125,21 +125,17 @@ public:
         consensus.BIP65Height  = std::numeric_limits<int>::max(); // not buried
         consensus.BIP66Height  = std::numeric_limits<int>::max(); // not buried
 
-        // CSV (BIP68/112/113 — CheckSequenceVerify):
-        //   Soft fork: enables relative lock-times.  v1.x miners produce
-        //   compatible blocks; only spends of CSV-locked outputs are affected.
-        //   At 30 s/block, block 13,000,000 is ~138 days above the current tip
-        //   (~12,600,000), giving the network time to upgrade nodes.
-        consensus.CSVHeight    = 13000000;
+        // CSV (BIP68/112/113) and SegWit (BIP141/143/147):
+        //   v2.0 - v2.1.1 enforced these from fixed heights (13,000,000 and
+        //   13,500,000) whether or not miners did.  v1.3 and v1.14 nodes enforce
+        //   neither, so while they mine the chain, a single block with a violating
+        //   transaction would leave v2 nodes on a chain of their own.  Both now
+        //   activate together, once miners signal that they enforce them: see
+        //   DEPLOYMENT_CSV_SEGWIT below.
+        consensus.CSVHeight    = std::numeric_limits<int>::max(); // by miner readiness
+        consensus.SegwitHeight = std::numeric_limits<int>::max(); // by miner readiness
 
-        // SegWit (BIP141/143/147 — Segregated Witness):
-        //   Soft fork: enables witness transactions and bech32 nyc1... addresses.
-        //   Activates 500,000 blocks (~174 days) after CSV.  v1.x nodes see
-        //   witness outputs as anyone-can-spend and remain on the same chain.
-        consensus.SegwitHeight = 13500000;
-
-        // Warn if SegWit signaling window is missed.
-        consensus.MinBIP9WarningHeight = 13500000 + 2880; // one window after SegWit
+        consensus.MinBIP9WarningHeight = 13500000 + 2880;
 
         // ── Proof-of-Work limits ────────────────────────────────────────────
         // Same powLimit as original NYC (Scrypt, ~uint256(0) >> 20).
@@ -168,6 +164,20 @@ public:
         // Activation threshold: 2160/2880 = 75% of the window.
         consensus.nRuleChangeActivationThreshold = 2160; // 75% of 2880
         consensus.nMinerConfirmationWindow       = 2880; // ~1 day at 30-s blocks
+
+        // ── CSV + SegWit, by miner readiness ─────────────────────────────────
+        // A block signals readiness by carrying NYC's chain ID and a base version
+        // of 5 or more, which v2.1.2 and later put in every block they create.
+        // v1.3 produces base version 3 and v1.14 base version 4.
+        // When 95% of a 2880-block window signals, the rules lock in for one more
+        // window and are then enforced.  There is no timeout: without the miners
+        // the rules never activate.
+        consensus.nBlockBaseVersion = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].bit             = 0; // unused, see nMinBaseVersion
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nStartHeight    = 13377600; // multiple of 2880
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nTimeoutHeight  = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nMinBaseVersion = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nThreshold      = 2736; // 95% of 2880
 
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit        = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime =
@@ -320,6 +330,9 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout =
             Consensus::BIP9Deployment::NO_TIMEOUT;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nStartTime =
+            Consensus::BIP9Deployment::NEVER_ACTIVE;
+
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].bit          = 2;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartHeight =
             std::numeric_limits<int>::max() / 2;
@@ -423,6 +436,9 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout =
             Consensus::BIP9Deployment::NO_TIMEOUT;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nStartTime =
+            Consensus::BIP9Deployment::NEVER_ACTIVE;
+
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].bit            = 2;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartHeight   = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeoutHeight = std::numeric_limits<int>::max() / 2;
@@ -522,6 +538,9 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout =
             Consensus::BIP9Deployment::NO_TIMEOUT;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nStartTime =
+            Consensus::BIP9Deployment::NEVER_ACTIVE;
+
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].bit            = 2;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime   =
             Consensus::BIP9Deployment::ALWAYS_ACTIVE;
@@ -604,6 +623,19 @@ void CRegTestParams::UpdateActivationParametersFromArgs(const ArgsManager& args)
             height = std::numeric_limits<int>::max();
         }
         consensus.SegwitHeight = static_cast<int>(height);
+    }
+
+    if (args.GetBoolArg("-minerreadiness", false)) {
+        // Mainnet's block versions and CSV/SegWit activation, on regtest's window.
+        consensus.CSVHeight         = std::numeric_limits<int>::max();
+        consensus.SegwitHeight      = std::numeric_limits<int>::max();
+        consensus.nBlockBaseVersion = 5;
+        auto& dep = consensus.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT];
+        dep.nStartTime      = 0;
+        dep.nStartHeight    = consensus.nMinerConfirmationWindow;
+        dep.nTimeoutHeight  = Consensus::BIP9Deployment::NO_TIMEOUT;
+        dep.nMinBaseVersion = 5;
+        dep.nThreshold      = 137; // 95% of 144
     }
 
     if (!args.IsArgSet("-vbparams")) return;
