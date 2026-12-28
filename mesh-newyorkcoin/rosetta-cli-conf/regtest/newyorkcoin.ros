@@ -1,0 +1,60 @@
+// Payment tests for a private NYC test network. Prefunded accounts are set in
+// config.json, so no faucet is needed. NYC needs no fee, so change is exact.
+create_account(1){
+  create{
+    network = {"network":"Regtest", "blockchain":"NewYorkCoin"};
+    key = generate_key({"curve_type": "secp256k1"});
+    account = derive({
+      "network_identifier": {{network}},
+      "public_key": {{key.public_key}}
+    });
+    save_account({
+      "account_identifier": {{account.account_identifier}},
+      "keypair": {{key}}
+    });
+  }
+}
+
+transfer(3){
+  transfer{
+    transfer.network = {"network":"Regtest", "blockchain":"NewYorkCoin"};
+    currency = {"symbol":"tNYC", "decimals":8};
+    sender = find_balance({
+      "minimum_balance":{"value": "2000", "currency": {{currency}}},
+      "require_coin": true
+    });
+    maximum_amount = {{sender.balance.value}} - "1000";
+    recipient_amount = random_number({"minimum": "1000", "maximum": {{maximum_amount}}});
+    change_amount = {{sender.balance.value}} - {{recipient_amount}};
+    recipient = find_balance({
+      "not_account_identifier":[{{sender.account_identifier}}],
+      "not_coins":[{{sender.coin}}],
+      "minimum_balance":{"value": "0", "currency": {{currency}}},
+      "create_limit": 100,
+      "create_probability": 50
+    });
+    sender_amount = 0 - {{sender.balance.value}};
+    transfer.confirmation_depth = "1";
+    transfer.operations = [
+      {
+        "operation_identifier":{"index":0},
+        "type":"INPUT",
+        "account":{{sender.account_identifier}},
+        "amount":{"value":{{sender_amount}},"currency":{{currency}}},
+        "coin_change":{"coin_action":"coin_spent", "coin_identifier":{{sender.coin}}}
+      },
+      {
+        "operation_identifier":{"index":1},
+        "type":"OUTPUT",
+        "account":{{recipient.account_identifier}},
+        "amount":{"value":{{recipient_amount}},"currency":{{currency}}}
+      },
+      {
+        "operation_identifier":{"index":2},
+        "type":"OUTPUT",
+        "account":{{sender.account_identifier}},
+        "amount":{"value":{{change_amount}},"currency":{{currency}}}
+      }
+    ];
+  }
+}

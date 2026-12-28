@@ -68,11 +68,10 @@ itself a fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin).
 
 8. **Rosetta API** — the
    [Coinbase Rosetta](https://docs.cloud.coinbase.com/rosetta/docs/welcome)
-   middleware service (`mesh-newyorkcoin`) is **deployed** on the public VPS
-   at `https://rosetta.paywith.nyc`.  It runs in External RPC mode, connecting to
-   the local `nycd` node via HTTP Basic Auth without managing its own daemon.
-   Endpoints: `/network/list`, `/network/status`, `/block`, `/account/balance`,
-   `/mempool`, and `/construction/*`.
+   service ([`mesh-newyorkcoin`](mesh-newyorkcoin/README.md)) is **deployed** at
+   `https://rosetta.paywith.nyc`. Version 1.0 implements the standard Data and
+   Construction endpoints, including balances at any block, coins, and building,
+   signing and sending payments.
 
 #### In Progress
 
@@ -233,10 +232,27 @@ addnode=85.19.25.38
 
 ## Rosetta API (mesh-newyorkcoin)
 
-The `mesh-newyorkcoin` service implements the
-[Coinbase Rosetta](https://docs.cloud.coinbase.com/rosetta/docs/welcome) spec
-as a Go middleware that proxies requests to the running `nycd` node over
-JSON-RPC with HTTP Basic Auth.
+[`mesh-newyorkcoin/`](mesh-newyorkcoin/README.md) implements the
+[Coinbase Rosetta](https://docs.cloud.coinbase.com/rosetta/docs/welcome) (Mesh)
+specification for NYC, so exchanges and wallets can use one standard API. It is
+based on Coinbase's own Bitcoin implementation and reads from a running `nycd`.
+
+### What version 1.0 adds
+
+- **Balances and coins.** An index of every block answers `/account/balance`,
+  also for past blocks, and `/account/coins`. Before, every balance was zero.
+- **Payments.** All `/construction` steps work: derive, preprocess, metadata,
+  payloads, combine, parse, hash and submit. Signatures are verified before a
+  payment is returned.
+- **Mining rewards** paid to raw public keys count toward their `R...` address
+  and can be spent.
+- **SegWit protection.** Payments to `nyc1...` addresses are refused until SegWit
+  activates at block 13,500,000, because anyone could take such coins before.
+- **Exact amounts.** Values are never rounded.
+- **Safer operation.** The node login is never logged, the service needs no root
+  access, and internal errors are not shown to callers.
+- **Tests.** Unit tests cover every package. Coinbase's `rosetta-cli` checks for
+  data and for payments are set up in `mesh-newyorkcoin/rosetta-cli-conf`.
 
 ### Public endpoint
 
@@ -244,32 +260,28 @@ JSON-RPC with HTTP Basic Auth.
 https://rosetta.paywith.nyc
 ```
 
-### Running in External RPC mode
+### Running it next to your own node
 
-The service accepts three additional environment variables when you already
-have a `nycd` node running:
+`nycd` needs `txindex=1`. Building the index reads the whole chain once.
 
-| Variable | Value | Description |
-|----------|-------|-------------|
-| `EXTERNAL_RPC` | `true` | Skip launching the bundled node; connect to an existing one |
-| `RPC_USER` | `<rpcuser>` | RPC username from `newyorkcoin.conf` |
-| `RPC_PASSWORD` | `<rpcpassword>` | RPC password from `newyorkcoin.conf` |
+```bash
+cd mesh-newyorkcoin
+make test build
 
-Example systemd `Environment=` lines:
-
-```ini
-Environment=MODE=ONLINE
-Environment=NETWORK=MAINNET
-Environment=PORT=8081
-Environment=EXTERNAL_RPC=true
-Environment=RPC_USER=nycnode
-Environment=RPC_PASSWORD=<your-rpc-password>
+MODE=ONLINE NETWORK=MAINNET PORT=8006 LISTEN_ADDRESS=127.0.0.1 \
+  EXTERNAL_RPC=true RPC_COOKIE_FILE=$HOME/.newyorkcoin/.cookie \
+  DATA_DIR=./data ./mesh-newyorkcoin
 ```
+
+If you use `RPC_USER` and `RPC_PASSWORD` instead of the cookie file, keep them
+in a file only the service can read, not in the systemd unit. All settings are
+listed in the [service README](mesh-newyorkcoin/README.md#environment-variables).
 
 ### Quick test
 
 ```bash
-curl -s https://rosetta.paywith.nyc/network/list
+curl -s -X POST https://rosetta.paywith.nyc/network/list \
+  -H 'Content-Type: application/json' -d '{"metadata":{}}'
 # {"network_identifiers":[{"blockchain":"NewYorkCoin","network":"Mainnet"}]}
 
 curl -s -X POST https://rosetta.paywith.nyc/network/status \
@@ -362,7 +374,7 @@ OP_RETURN  (or anywhere in scriptSig)
 | SHA256 / MD5 checksums for releases | ✅ Included in each release |
 | DNS seed servers | ⚠️ Offline — use `addnode` |
 | Checkpoints | 🔲 Planned |
-| Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc` (External RPC mode) |
+| Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc`, version 1.0, passes Coinbase's `rosetta-cli` checks |
 | Atomic Swaps | 🧪 Experimental tool in `contrib/nycswap` |
 | NYC Ordinals | 🔲 Planned |
 | SegWit activation | 🔜 Scheduled — block **13,500,000** (~late Feb 2027) |
