@@ -82,7 +82,7 @@ itself a fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin).
    (source files under `src/mweb/`) is present and compiled in; the MWEB
    bech32 HRP is `nycmweb`.  Miners must signal ≥ 2160 of any 2880-block
    period within that window to lock in.  The signaling window opens at block
-   15,000,000 (estimated ~Dec 2026).
+   15,000,000 (estimated ~Aug 2028).
 
 #### Planned
 
@@ -137,11 +137,18 @@ unaffected until each height is reached.
 | Soft Fork | BIPs | Activation Height | Approx. Date | Notes |
 |-----------|------|-------------------|-------------|-------|
 | P2SH | BIP16 | **0** (genesis) | March 2014 | Always active |
-| CSV (relative lock-times) | BIP68, 112, 113 | **13,000,000** | ~Aug 2026 | ~138 days above current tip (~12.6M) |
-| SegWit | BIP141, 143, 147 | **13,500,000** | ~Sep 2026 | Enables `nyc1q...` bech32 addresses; legacy wallets unaffected |
-| Taproot | BIP340, 341, 342 | BIP9 bit 2, blocks 14,000,000–16,000,000 | ~Nov 2026+ | Requires SegWit; 75% of 2880-block window to lock in |
-| MWEB (MimbleWimble) | — | BIP9 bit 4, blocks **15,000,000–17,000,000** | ~Dec 2026+ | Overlaps Taproot window; same 75% threshold; HRP `nycmweb` |
+| CSV (relative lock-times) | BIP68, 112, 113 | **13,000,000** | Sep 6, 2026 | ✅ Active |
+| SegWit | BIP141, 143, 147 | **13,500,000** | ~late Feb 2027 | Enables `nyc1q...` bech32 addresses; legacy wallets unaffected |
+| Taproot | BIP340, 341, 342 | BIP9 bit 2, blocks 14,000,000–16,000,000 | ~Aug 2027 (signaling opens) | Requires SegWit; 75% of 2880-block window to lock in |
+| MWEB (MimbleWimble) | — | BIP9 bit 4, blocks **15,000,000–17,000,000** | ~Aug 2028 (signaling opens) | Overlaps Taproot window; same 75% threshold; HRP `nycmweb` |
 | BIP34 / BIP65 / BIP66 | — | `INT_MAX` (deferred) | TBD | Requires miners to change coinbase format; will be coordinated in a v2.1 release |
+
+Dates are estimates; the block heights are what count. They are projected from
+block 13,326,700 (December 28, 2026) at the 30-second block target. Blocks
+averaged 30.07 seconds between April and December 2026. At that pace, 100,000
+blocks take about 35 days and 1,000,000 blocks take about 347 days. The Taproot
+and MWEB dates are when miner signaling opens, not when the features activate.
+The signaling windows close around July 2029 (Taproot) and June 2030 (MWEB).
 
 ### Miner confirmation window
 
@@ -357,9 +364,9 @@ OP_RETURN  (or anywhere in scriptSig)
 | Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc` (External RPC mode) |
 | Atomic Swaps | 🔲 Planned |
 | NYC Ordinals | 🔲 Planned |
-| SegWit activation | 🔜 Scheduled — block **13,500,000** (~Sep 2026) |
-| Taproot activation | 🔜 Scheduled — BIP9 bit 2 signaling blocks **14M–16M** (~Nov 2026+) |
-| MWEB activation | 🔜 Scheduled — BIP9 bit 4 signaling blocks **15M–17M** (~Dec 2026+) |
+| SegWit activation | 🔜 Scheduled — block **13,500,000** (~late Feb 2027) |
+| Taproot activation | 🔜 Scheduled — BIP9 bit 2 signaling blocks **14M–16M** (opens ~Aug 2027) |
+| MWEB activation | 🔜 Scheduled — BIP9 bit 4 signaling blocks **15M–17M** (opens ~Aug 2028) |
 | Custom OP_CODE scripting | 🔲 Planned (post-Taproot) |
 | Security audit | ❌ Not yet performed |
 
