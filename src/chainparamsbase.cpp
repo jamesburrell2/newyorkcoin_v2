@@ -30,6 +30,10 @@ void SetupChainParamsBaseOptions(ArgsManager& argsman)
                    "solved instantly. This is intended for regression testing tools and app development. "
                    "Equivalent to -chain=regtest.",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-minerreadiness",
+                   "Use mainnet's block versions and miner-readiness activation of CSV and SegWit. "
+                   "(regtest-only)",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-signet",
                    "Use the signet chain. Equivalent to -chain=signet. Note that the network is "
                    "defined by the -signetchallenge parameter.",

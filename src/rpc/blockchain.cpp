@@ -1404,12 +1404,18 @@ static void VBSoftForkDescPushBack(UniValue& softforks, const std::string &name,
     }
     if (ThresholdState::STARTED == thresholdState)
     {
-        version_bits.pushKV("bit", consensusParams.vDeployments[id].bit);
+        if (consensusParams.vDeployments[id].nMinBaseVersion != 0) {
+            version_bits.pushKV("min_base_version", consensusParams.vDeployments[id].nMinBaseVersion);
+        } else {
+            version_bits.pushKV("bit", consensusParams.vDeployments[id].bit);
+        }
     }
     bool fHeightBased = consensusParams.vDeployments[id].nStartTime == 0 && consensusParams.vDeployments[id].nTimeout == 0;
     if (fHeightBased) {
         version_bits.pushKV("start_height", consensusParams.vDeployments[id].nStartHeight);
-        version_bits.pushKV("timeout_height", consensusParams.vDeployments[id].nTimeoutHeight);
+        if (consensusParams.vDeployments[id].nTimeoutHeight != Consensus::BIP9Deployment::NO_TIMEOUT) {
+            version_bits.pushKV("timeout_height", consensusParams.vDeployments[id].nTimeoutHeight);
+        }
     } else {
         version_bits.pushKV("start_time", consensusParams.vDeployments[id].nStartTime);
         version_bits.pushKV("timeout", consensusParams.vDeployments[id].nTimeout);
@@ -1471,11 +1477,12 @@ RPCHelpMan getblockchaininfo()
                                 {
                                     {RPCResult::Type::STR, "status", "one of \"defined\", \"started\", \"locked_in\", \"active\", \"failed\""},
                                     {RPCResult::Type::NUM, "bit", "the bit (0-28) in the block version field used to signal this softfork (only for \"started\" status)"},
+                                    {RPCResult::Type::NUM, "min_base_version", "for softforks signaled by block base version instead of by bit: the lowest base version (low byte of the block version, in blocks with our chain ID) that signals (only for \"started\" status)"},
                                     {RPCResult::Type::NUM_TIME, "start_time", "the minimum median time past of a block at which the bit gains its meaning"},
                                     {RPCResult::Type::NUM_TIME, "timeout", "the median time past of a block at which the deployment is considered failed if not yet locked in"},
                                     {RPCResult::Type::NUM, "since", "height of the first block to which the status applies"},
                                     {RPCResult::Type::NUM, "start_height", "minimum block height at which the bit gains its meaning"},
-                                    {RPCResult::Type::NUM, "timeout_height", "block height at which the deployment is considered failed if not yet locked in"},
+                                    {RPCResult::Type::NUM, "timeout_height", "block height at which the deployment locks in even if not signaled (absent if it never does)"},
                                     {RPCResult::Type::OBJ, "statistics", "numeric statistics about BIP9 signalling for a softfork (only for \"started\" status)",
                                     {
                                         {RPCResult::Type::NUM, "period", "the length in blocks of the BIP9 signalling period"},
@@ -1536,6 +1543,7 @@ RPCHelpMan getblockchaininfo()
     BuriedForkDescPushBack(softforks, "bip65", consensusParams.BIP65Height);
     BuriedForkDescPushBack(softforks, "csv", consensusParams.CSVHeight);
     BuriedForkDescPushBack(softforks, "segwit", consensusParams.SegwitHeight);
+    VBSoftForkDescPushBack(softforks, "csv_segwit", consensusParams, Consensus::DEPLOYMENT_CSV_SEGWIT);
     VBSoftForkDescPushBack(softforks, "testdummy", consensusParams, Consensus::DEPLOYMENT_TESTDUMMY);
     VBSoftForkDescPushBack(softforks, "taproot", consensusParams, Consensus::DEPLOYMENT_TAPROOT);
     VBSoftForkDescPushBack(softforks, "mweb", consensusParams, Consensus::DEPLOYMENT_MWEB);

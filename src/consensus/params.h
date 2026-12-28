@@ -16,6 +16,7 @@ enum DeploymentPos
     DEPLOYMENT_TESTDUMMY,
     DEPLOYMENT_TAPROOT, // Deployment of Schnorr/Taproot (BIPs 340-342)
     DEPLOYMENT_MWEB, // Deployment of MWEB (LIPs 0002-0004)
+    DEPLOYMENT_CSV_SEGWIT, // Joint deployment of CSV (BIPs 68, 112, 113) and SegWit (BIPs 141, 143, 147), by miner readiness
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in versionbits.cpp
     MAX_VERSION_BITS_DEPLOYMENTS
 };
@@ -34,6 +35,13 @@ struct BIP9Deployment {
     int64_t nStartHeight = 0;
     /** Timeout/expiry block height for the deployment attempt. Should be a retarget block. */
     int64_t nTimeoutHeight = 0;
+    /** If nonzero, a block signals for this deployment by carrying our chain ID in the
+     *  upper 16 bits of nVersion and a base version (low byte) of at least this value,
+     *  instead of by a BIP9 bit. BIP9 needs the top three bits of nVersion to be 001,
+     *  which can never be the case in a block that carries NYC's chain ID. */
+    int nMinBaseVersion = 0;
+    /** If nonzero, overrides nRuleChangeActivationThreshold for this deployment. */
+    uint32_t nThreshold = 0;
 
     /** Constant for nTimeout very far in the future. */
     static constexpr int64_t NO_TIMEOUT = std::numeric_limits<int64_t>::max();
@@ -110,6 +118,21 @@ struct Params {
      *  Miners must put exactly this ID in the merged-mining commitment so that
      *  the same parent block cannot be reused for a different chain. */
     int nAuxpowChainId{1985};
+
+    /** If nonzero, new blocks use nVersion = (chain ID << 16) | nBlockBaseVersion.
+     *  v1.3 and v1.14 nodes reject every block that lacks the chain ID, and v1.3 nodes
+     *  also reject base versions below 3. If zero, new blocks use BIP9 versions. */
+    int32_t nBlockBaseVersion{0};
+
+    /** The nVersion that carries our chain ID and base version, without the AuxPoW flag. */
+    int32_t ChainIdBlockVersion() const { return nAuxpowChainId * (1 << 16) + nBlockBaseVersion; }
+
+    /** Whether SegWit is active or can become active on this chain. */
+    bool SegwitDeployed() const
+    {
+        return SegwitHeight != std::numeric_limits<int>::max() ||
+               vDeployments[DEPLOYMENT_CSV_SEGWIT].nStartTime != BIP9Deployment::NEVER_ACTIVE;
+    }
 };
 } // namespace Consensus
 

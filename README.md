@@ -1,4 +1,4 @@
-NewYorkCoin Core v2.1.1-rc1
+NewYorkCoin Core v2.1.2
 =======================
 
 > **WARNING: EXPERIMENTAL SOFTWARE - READ BEFORE USE**
@@ -57,7 +57,8 @@ itself a fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin).
 
 5. **Merged mining (AuxPoW)** — NYC uses chain ID **1985** (0x07C1) and follows
    the Namecoin/Dogecoin AuxPoW protocol. Pools can merge-mine NYC alongside any
-   other Scrypt coin. The `getauxblock` RPC provides the work interface.
+   other Scrypt coin. The `createauxblock` and
+   `submitauxblock` RPCs provide the work interface.
 
 6. **Android companion wallet** — the
    [nyc-openwallet-android](https://github.com/openwalletGH/openwallet-android)
@@ -132,14 +133,14 @@ Key departures from the Litecoin base:
 ## Soft-Fork Activation Schedule (v2.0)
 
 All activations listed below are **soft forks** — they tighten validation
-rules. Nodes running v1.14.x or v1.3.x remain on the same chain and are
-unaffected until each height is reached.
+rules. A soft fork is only safe once most mining power enforces it: v1.14.x and
+v1.3.x nodes enforce none of the forks below, so if they mined a block that
+breaks a rule, nodes that enforce it would split off.
 
 | Soft Fork | BIPs | Activation Height | Approx. Date | Notes |
 |-----------|------|-------------------|-------------|-------|
 | P2SH | BIP16 | **0** (genesis) | March 2014 | Always active |
-| CSV (relative lock-times) | BIP68, 112, 113 | **13,000,000** | Sep 6, 2026 | ✅ Active |
-| SegWit | BIP141, 143, 147 | **13,500,000** | ~late Feb 2027 | Enables `nyc1q...` bech32 addresses; legacy wallets unaffected |
+| CSV (relative lock-times) and SegWit | BIP68, 112, 113 and BIP141, 143, 147 | **By miner readiness**, counted from block 13,377,600 | When 95% of blocks signal | Activate together. v2.0–v2.1.1 used fixed heights (13,000,000 and 13,500,000); see below |
 | Taproot | BIP340, 341, 342 | BIP9 bit 2, blocks 14,000,000–16,000,000 | ~Aug 2027 (signaling opens) | Requires SegWit; 75% of 2880-block window to lock in |
 | MWEB (MimbleWimble) | — | BIP9 bit 4, blocks **15,000,000–17,000,000** | ~Aug 2028 (signaling opens) | Overlaps Taproot window; same 75% threshold; HRP `nycmweb` |
 | BIP34 / BIP65 / BIP66 | — | `INT_MAX` (deferred) | TBD | Requires miners to change coinbase format; will be coordinated in a v2.1 release |
@@ -151,7 +152,24 @@ blocks take about 35 days and 1,000,000 blocks take about 347 days. The Taproot
 and MWEB dates are when miner signaling opens, not when the features activate.
 The signaling windows close around July 2029 (Taproot) and June 2030 (MWEB).
 
-### Miner confirmation window
+### CSV and SegWit: activation by miner readiness
+
+Blocks mined with v2.1.2 or later carry base version **5** (`nVersion`
+`0x07C10005`, or `0x07C10105` when merge-mined). v1.3.x blocks have base version
+3 and v1.14.x blocks have base version 4. When **2736 of the 2880 blocks (95%)**
+in a window have NYC's chain ID and a base version of 5 or more, CSV and SegWit
+lock in. They are enforced one window (about a day) later. There is no deadline:
+without the miners, they do not activate.
+
+`getblockchaininfo` shows the progress under `softforks.csv_segwit`.
+
+**Do not send coins to SegWit (`nyc1...`) addresses before activation.** Until
+miners enforce SegWit, anyone can spend them.
+
+**Upgrade every v2.0–v2.1.1 node before block 13,500,000** (about late February
+2027). Those versions enforce SegWit from that block whether or not miners do.
+
+### Miner confirmation window (Taproot and MWEB)
 
 - `nMinerConfirmationWindow` = **2880 blocks** (~24 hours at 30 s/block)
 - `nRuleChangeActivationThreshold` = **2160 blocks** (75 % of window)
@@ -162,6 +180,12 @@ blocks 14,000,000 – 16,000,000 signal BIP9 bit 2.
 Similarly, MWEB locks in when ≥ 2160 of any rolling 2880-block window within
 blocks 15,000,000 – 17,000,000 signal BIP9 bit 4.  Both windows can be
 signaled simultaneously (different bits).
+
+**Known problem:** a BIP9 signal needs the top bits of `nVersion` to be `001`,
+which is impossible in a block that carries NYC's chain ID. Miners therefore
+cannot signal for Taproot or MWEB, and as the code stands both lock in without
+them when their windows close, at blocks 16,000,000 and 17,000,000. This needs a
+new activation plan before then.
 
 ---
 
@@ -289,7 +313,7 @@ NewYorkCoin Core v2.0 supports **merge mining** via the AuxPoW protocol
 | Chain ID | **1985** (0x07C1) |
 | PoW algo | Scrypt (1024/1/1) |
 | Block version flag | `0x100` (bit 8 of nVersion) |
-| nVersion of AuxPoW block | `(1985 << 16) \| 0x100 \| base` = `0x07C10101` |
+| nVersion of AuxPoW block | `(1985 << 16) \| 0x100 \| base` = `0x07C10105` from v2.1.2 |
 
 ### How it works
 
@@ -300,15 +324,25 @@ submits the parent block header and coinbase merkle proof to NYC as an AuxPoW
 solution.  As long as the parent block's Scrypt hash satisfies NYC's current
 target, the NYC block is accepted.
 
-### Pool integration — `getauxblock` RPC
+### Pool integration — `createauxblock` and `submitauxblock`
 
 ```bash
-# Create a new work item (returns block hash, target, height, etc.)
-nyc-cli getauxblock
+# Create a block that pays its reward to your address
+nyc-cli createauxblock <address>
 
-# Submit a solved AuxPoW
-nyc-cli getauxblock <hash> <auxpow-hex>
+# Submit a solved AuxPoW; prints true if the block was accepted
+nyc-cli submitauxblock <hash> <auxpow-hex>
 ```
+
+Pool software that only knows `getauxblock` can keep using it: start the node
+with `-auxpowaddress=<address>`. Without that option it creates no work.
+
+Do not merge-mine with v2.1.1 or earlier: its `getauxblock` creates blocks that
+are invalid and that pay no particular address.
+
+Pools that build blocks from `getblocktemplate` should copy `version` as it is,
+and add `0x100` for a merge-mined block. Before v2.1.2, `version` lacked NYC's
+chain ID, and older nodes rejected the block.
 
 The returned JSON contains:
 
@@ -320,7 +354,7 @@ The returned JSON contains:
 | `coinbasevalue` | Total block reward available (satoshis) |
 | `bits` | Compact difficulty target |
 | `height` | Height of the next block |
-| `target` | Full 256-bit PoW target (big-endian hex) |
+| `target` | Full 256-bit PoW target, in reversed byte order as in v1.3.x and v1.14.x |
 
 ### Coinbase commitment format
 
@@ -356,7 +390,7 @@ OP_RETURN  (or anywhere in scriptSig)
 | NYC branding throughout GUI | ✅ OK |
 | KGW difficulty algorithm | ✅ OK |
 | Full chain sync | ✅ Synced (height ~12.6M, April 2026) |
-| AuxPoW merged mining | ✅ OK — chain ID 1985 (0x07C1), `getauxblock` RPC |
+| AuxPoW merged mining | ✅ OK — chain ID 1985 (0x07C1), `createauxblock` RPC |
 | ElectrumX public endpoint | ✅ `electrum.paywith.nyc:50002` (SSL) |
 | Release binaries (Linux/Windows/macOS) | ✅ Available — see [Releases](https://github.com/jamesburrell2/newyorkcoin_v2/releases) |
 | SHA256 / MD5 checksums for releases | ✅ Included in each release |
@@ -365,9 +399,9 @@ OP_RETURN  (or anywhere in scriptSig)
 | Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc` (External RPC mode) |
 | Atomic Swaps | 🧪 Experimental tool in `contrib/nycswap` |
 | NYC Ordinals | 🔲 Planned |
-| SegWit activation | 🔜 Scheduled — block **13,500,000** (~late Feb 2027) |
-| Taproot activation | 🔜 Scheduled — BIP9 bit 2 signaling blocks **14M–16M** (opens ~Aug 2027) |
-| MWEB activation | 🔜 Scheduled — BIP9 bit 4 signaling blocks **15M–17M** (opens ~Aug 2028) |
+| CSV and SegWit activation | 🔜 When 95% of blocks signal readiness |
+| Taproot activation | ⚠️ Blocks **14M–16M** (opens ~Aug 2027); needs a new activation plan |
+| MWEB activation | ⚠️ Blocks **15M–17M** (opens ~Aug 2028); needs a new activation plan |
 | Custom OP_CODE scripting | 🔲 Planned (post-Taproot) |
 | Security audit | ❌ Not yet performed |
 

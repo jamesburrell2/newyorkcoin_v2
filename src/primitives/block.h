@@ -127,11 +127,10 @@ public:
         if (obj.IsAuxpow()) {
             SER_READ(obj, obj.auxpow = std::make_shared<CAuxPow>());
             // Guard: auxpow may be null on the write path if this CBlock was
-            // constructed from a bare CBlockHeader (e.g. in headers messages).
-            // In that case skip the AuxPoW field; the peer will see a
-            // version-flagged header with no proof, which is protocol-incorrect
-            // for old NYC nodes, but prevents a null-pointer crash until we
-            // add full block reads to the getheaders send path.
+            // constructed from a bare CBlockHeader. Skipping the field avoids a
+            // null-pointer crash, but peers can't parse the result: anything sent
+            // over the network must have auxpow filled in first (see
+            // AppendHeaderForPeer in net_processing.cpp).
             if (obj.auxpow) READWRITE(*obj.auxpow);
         } else {
             SER_READ(obj, obj.auxpow.reset());
@@ -212,6 +211,8 @@ struct CBlockLocator
 /**
  * A block header with the optional AuxPoW proof but WITHOUT transactions.
  *
+ * Also the form in which headers travel inside compact blocks, as in v1.14.
+ *
  * Used by TxIndex::FindTx() to read past the on-disk block header, which is
  * variable-length for AuxPoW-flagged blocks.  The on-disk layout is:
  *   [CBlockHeader (80 bytes)] [CAuxPow (variable)] [vtx_count] [txs...]
@@ -223,6 +224,15 @@ struct CBlockLocator
 struct CBlockHeaderAndAuxPow : public CBlockHeader
 {
     std::shared_ptr<CAuxPow> auxpow;
+
+    CBlockHeaderAndAuxPow() {}
+    explicit CBlockHeaderAndAuxPow(const CBlock& block) : CBlockHeader(block.GetBlockHeader()), auxpow(block.auxpow) {}
+
+    void SetNull()
+    {
+        CBlockHeader::SetNull();
+        auxpow.reset();
+    }
 
     SERIALIZE_METHODS(CBlockHeaderAndAuxPow, obj)
     {

@@ -1211,6 +1211,31 @@ bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::P
     return true;
 }
 
+bool ReadBlockHeaderFromDisk(CBlockHeaderAndAuxPow& header, const CBlockIndex* pindex)
+{
+    AssertLockHeld(cs_main);
+    header.SetNull();
+
+    if (!(pindex->nStatus & BLOCK_HAVE_DATA)) return false; // pruned, or never downloaded
+
+    const FlatFilePos pos = pindex->GetBlockPos();
+    CAutoFile filein(OpenBlockFile(pos, true), SER_DISK, CLIENT_VERSION);
+    if (filein.IsNull())
+        return error("%s: OpenBlockFile failed for %s", __func__, pos.ToString());
+
+    try {
+        filein >> header;
+    } catch (const std::exception& e) {
+        return error("%s: Deserialize or I/O error - %s at %s", __func__, e.what(), pos.ToString());
+    }
+
+    // The proof was checked when the block was accepted, so matching the hash is enough here.
+    if (header.GetHash() != pindex->GetBlockHash())
+        return error("%s: GetHash() doesn't match index for %s at %s", __func__, pindex->ToString(), pos.ToString());
+
+    return true;
+}
+
 bool ReadBlockFromDisk(CBlock& block, const CBlockIndex* pindex, const Consensus::Params& consensusParams)
 {
     FlatFilePos blockPos;
@@ -1932,6 +1957,8 @@ VersionBitsCache versionbitscache GUARDED_BY(cs_main);
 
 int32_t ComputeBlockVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
+    if (params.nBlockBaseVersion != 0) return params.ChainIdBlockVersion();
+
     LOCK(cs_main);
     int32_t nVersion = VERSIONBITS_TOP_BITS;
 
@@ -1995,7 +2022,7 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consens
     }
 
     // Start enforcing BIP112 (CHECKSEQUENCEVERIFY)
-    if (pindex->nHeight >= consensusparams.CSVHeight) {
+    if (IsCSVEnabled(pindex->pprev, consensusparams)) {
         flags |= SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
     }
 
@@ -2200,7 +2227,7 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
 
     // Start enforcing BIP68 (sequence locks)
     int nLockTimeFlags = 0;
-    if (pindex->nHeight >= chainparams.GetConsensus().CSVHeight) {
+    if (IsCSVEnabled(pindex->pprev, chainparams.GetConsensus())) {
         nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
     }
 
@@ -3605,10 +3632,26 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     return true;
 }
 
+/** Whether miner readiness has activated CSV and SegWit for the block after pindexPrev. */
+static bool IsCSVSegwitSignaled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    if (params.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE) return false;
+    // Not needed for the result, but this is called for every block at startup.
+    if (pindexPrev == nullptr || pindexPrev->nHeight + 1 < params.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT].nStartHeight) return false;
+    LOCK(cs_main);
+    return VersionBitsState(pindexPrev, params, Consensus::DEPLOYMENT_CSV_SEGWIT, versionbitscache) == ThresholdState::ACTIVE;
+}
+
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
     int height = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
-    return (height >= params.SegwitHeight);
+    return height >= params.SegwitHeight || IsCSVSegwitSignaled(pindexPrev, params);
+}
+
+bool IsCSVEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    int height = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
+    return height >= params.CSVHeight || IsCSVSegwitSignaled(pindexPrev, params);
 }
 
 bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
@@ -3634,7 +3677,7 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
     std::vector<unsigned char> commitment;
     int commitpos = GetWitnessCommitmentIndex(block);
     std::vector<unsigned char> ret(32, 0x00);
-    if (consensusParams.SegwitHeight != std::numeric_limits<int>::max()) {
+    if (consensusParams.SegwitDeployed()) {
         if (commitpos == NO_WITNESS_COMMITMENT) {
             uint256 witnessroot = BlockWitnessMerkleRoot(block, nullptr);
             CHash256().Write(witnessroot).Write(ret).Finalize(witnessroot);
@@ -3721,7 +3764,8 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
             return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, strprintf("bad-version(0x%08x)", block.nVersion),
                                  strprintf("rejected nVersion=0x%08x block", block.nVersion));
 
-    if (block.nVersion < VERSIONBITS_TOP_BITS && !block.IsAuxpow() && IsWitnessEnabled(pindexPrev, consensusParams))
+    // Blocks with our chain ID always have nVersion < VERSIONBITS_TOP_BITS, and are fine.
+    if (block.nVersion < VERSIONBITS_TOP_BITS && !block.IsAuxpow() && block.GetChainId() != consensusParams.nAuxpowChainId && IsWitnessEnabled(pindexPrev, consensusParams))
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, strprintf("bad-version(0x%08x)", block.nVersion),
                                  strprintf("rejected nVersion=0x%08x block", block.nVersion));
 
@@ -3740,7 +3784,7 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
 
     // Start enforcing BIP113 (Median Time Past).
     int nLockTimeFlags = 0;
-    if (nHeight >= consensusParams.CSVHeight) {
+    if (IsCSVEnabled(pindexPrev, consensusParams)) {
         assert(pindexPrev != nullptr);
         nLockTimeFlags |= LOCKTIME_MEDIAN_TIME_PAST;
     }
@@ -3775,7 +3819,7 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     //   {0xaa, 0x21, 0xa9, 0xed}, and the following 32 bytes are SHA256^2(witness root, witness reserved value). In case there are
     //   multiple, the last one is used.
     bool fHaveWitness = false;
-    if (nHeight >= consensusParams.SegwitHeight) {
+    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != NO_WITNESS_COMMITMENT) {
             bool malleated = false;

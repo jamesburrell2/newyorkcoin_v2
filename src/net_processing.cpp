@@ -1328,6 +1328,25 @@ static bool fWitnessesPresentInMostRecentCompactBlock GUARDED_BY(cs_most_recent_
 static bool fMWEBPresentInMostRecentCompactBlock GUARDED_BY(cs_most_recent_block);
 
 /**
+ * Add a block's header to a `headers` message. NewYorkCoin nodes of every version
+ * expect the AuxPoW proof after the header of a merge-mined block. The block index
+ * doesn't keep the proof, so it is read from disk.
+ *
+ * @returns false if the proof isn't available (e.g. the block was pruned).
+ */
+static bool AppendHeaderForPeer(std::vector<CBlock>& headers, const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    CBlock block(pindex->GetBlockHeader());
+    if (block.IsAuxpow()) {
+        CBlockHeaderAndAuxPow header;
+        if (!ReadBlockHeaderFromDisk(header, pindex)) return false;
+        block.auxpow = header.auxpow;
+    }
+    headers.push_back(std::move(block));
+    return true;
+}
+
+/**
  * Maintain state about the best-seen block and fast-announce a compact block
  * to compatible peers.
  */
@@ -3265,7 +3284,11 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         LogPrint(BCLog::NET, "getheaders %d to %s from peer=%d\n", (pindex ? pindex->nHeight : -1), hashStop.IsNull() ? "end" : hashStop.ToString(), pfrom.GetId());
         for (; pindex; pindex = ::ChainActive().Next(pindex))
         {
-            vHeaders.push_back(pindex->GetBlockHeader());
+            if (!AppendHeaderForPeer(vHeaders, pindex)) {
+                LogPrint(BCLog::NET, "getheaders: no AuxPoW data for block %d, stopping there for peer=%d\n", pindex->nHeight, pfrom.GetId());
+                pindex = pindex->pprev; // the last header the peer will have
+                break;
+            }
             if (--nLimit <= 0 || pindex->GetBlockHash() == hashStop)
                 break;
         }
@@ -4589,14 +4612,20 @@ bool PeerManager::SendMessages(CNode* pto)
                     pBestIndex = pindex;
                     if (fFoundStartingHeader) {
                         // add this to the headers message
-                        vHeaders.push_back(pindex->GetBlockHeader());
+                        if (!AppendHeaderForPeer(vHeaders, pindex)) {
+                            fRevertToInv = true;
+                            break;
+                        }
                     } else if (PeerHasHeader(&state, pindex)) {
                         continue; // keep looking for the first new block
                     } else if (pindex->pprev == nullptr || PeerHasHeader(&state, pindex->pprev)) {
                         // Peer doesn't have this header but they do have the prior one.
                         // Start sending headers.
                         fFoundStartingHeader = true;
-                        vHeaders.push_back(pindex->GetBlockHeader());
+                        if (!AppendHeaderForPeer(vHeaders, pindex)) {
+                            fRevertToInv = true;
+                            break;
+                        }
                     } else {
                         // Peer doesn't have this header or the prior one -- nothing will
                         // connect, so bail out.

@@ -190,7 +190,8 @@ ReadStatus PartiallyDownloadedBlock::FillBlock(CBlock& block, const std::vector<
     if (header.IsNull()) return READ_STATUS_INVALID;
 
     uint256 hash = header.GetHash();
-    block = header;
+    block = CBlock(header);
+    block.auxpow = header.auxpow;
     block.mweb_block = mweb_block;
     block.vtx.resize(txn_available.size());
 

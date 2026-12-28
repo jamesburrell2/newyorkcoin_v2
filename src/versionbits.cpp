@@ -176,10 +176,18 @@ protected:
     int64_t BeginHeight(const Consensus::Params& params) const override { return params.vDeployments[id].nStartHeight; }
     int64_t EndHeight(const Consensus::Params& params) const override { return params.vDeployments[id].nTimeoutHeight; }
     int Period(const Consensus::Params& params) const override { return params.nMinerConfirmationWindow; }
-    int Threshold(const Consensus::Params& params) const override { return params.nRuleChangeActivationThreshold; }
+    int Threshold(const Consensus::Params& params) const override
+    {
+        const uint32_t nThreshold = params.vDeployments[id].nThreshold;
+        return nThreshold != 0 ? nThreshold : params.nRuleChangeActivationThreshold;
+    }
 
     bool Condition(const CBlockIndex* pindex, const Consensus::Params& params) const override
     {
+        const int nMinBaseVersion = params.vDeployments[id].nMinBaseVersion;
+        if (nMinBaseVersion != 0) {
+            return (pindex->nVersion >> 16) == params.nAuxpowChainId && (pindex->nVersion & 0xff) >= nMinBaseVersion;
+        }
         return (((pindex->nVersion & VERSIONBITS_TOP_MASK) == VERSIONBITS_TOP_BITS) && (pindex->nVersion & Mask(params)) != 0);
     }
 

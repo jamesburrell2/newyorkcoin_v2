@@ -555,6 +555,11 @@ BOOST_AUTO_TEST_CASE(versionbits_computeblockversion)
     // ACTIVE and FAILED states in roughly the way we expect
     for (const auto& chain_name : { CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
         const auto chainParams = CreateChainParams(*m_node.args, chain_name);
+        if (chain_name == CBaseChainParams::MAIN) {
+            // Mainnet blocks carry our chain ID and a base version instead of BIP9 bits.
+            BOOST_CHECK_EQUAL(ComputeBlockVersion(nullptr, chainParams->GetConsensus()), 0x07C10005);
+            continue;
+        }
         for (int i = 0; i < (int)Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++i) {
             check_computeblockversion(chainParams->GetConsensus(), static_cast<Consensus::DeploymentPos>(i));
         }
@@ -569,6 +574,44 @@ BOOST_AUTO_TEST_CASE(versionbits_computeblockversion)
         check_computeblockversion(chainParams->GetConsensus(), Consensus::DEPLOYMENT_TESTDUMMY);
     }
 
+}
+
+BOOST_AUTO_TEST_CASE(csv_segwit_readiness)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = chainParams->GetConsensus();
+    auto& dep = params.vDeployments[Consensus::DEPLOYMENT_CSV_SEGWIT];
+    const int window = params.nMinerConfirmationWindow;
+    BOOST_CHECK_EQUAL(window, 2880);
+    BOOST_CHECK_EQUAL(dep.nThreshold, 2736U);
+
+    // The version that v2 mines: chain ID 1985, base version 5.
+    BOOST_CHECK_EQUAL(ComputeBlockVersion(nullptr, params), 0x07c10005);
+
+    // Not active at the heights that v2.1.1 enforced.
+    CBlockIndex old_height;
+    old_height.nHeight = 13000000;
+    BOOST_CHECK(!IsCSVEnabled(&old_height, params));
+
+    dep.nStartHeight = window; // instead of simulating 13 million blocks
+    const int32_t auxpow = BLOCK_VERSION_AUXPOW;
+    const int32_t v1_3 = 0x07c10003 | auxpow, v1_14 = 0x07c10004 | auxpow, v2 = 0x07c10005 | auxpow;
+
+    const auto active_after = [&](int32_t version, int signaling) {
+        versionbitscache.Clear();
+        VersionBitsTester chain;
+        chain.Mine(2 * window - signaling, 0, v1_14).Mine(2 * window, 0, version).Mine(3 * window, 0, v1_3);
+        const bool active = IsWitnessEnabled(chain.Tip(), params);
+        BOOST_CHECK_EQUAL(IsCSVEnabled(chain.Tip(), params), active);
+        versionbitscache.Clear();
+        return active;
+    };
+    BOOST_CHECK(active_after(v2, 2736));
+    BOOST_CHECK(!active_after(v2, 2735));
+    BOOST_CHECK(!active_after(v1_3, window));
+    BOOST_CHECK(!active_after(v1_14, window));
+    BOOST_CHECK(!active_after(0x20000005, window)); // no chain ID
+    BOOST_CHECK(!active_after(0x00380005, window)); // another chain ID
 }
 
 BOOST_AUTO_TEST_SUITE_END()
