@@ -68,7 +68,7 @@ COINS = {c.symbol: c for c in [
 # Other coins in the top 100 that keep coins as spendable outputs, and why the
 # contract used here cannot run on them.
 UNSUPPORTED = {
-    "BSV": "Bitcoin SV removed both the P2SH address type and script time locks in 2020",
+    "BSV": "Bitcoin SV removed P2SH addresses and script time locks in 2020, so it needs its own contract",
     "KAS": "Kaspa has suitable scripts, but its own transaction, signature and node formats",
     "ADA": "Cardano needs a Plutus smart contract instead of a Bitcoin script",
     "XMR": "Monero has no scripts, so it needs a different protocol (adaptor signatures)",
@@ -192,27 +192,31 @@ class Net:
         self.hrp = c.hrp if self.main else c.test_hrp
         self.cash = c.cashaddr and c.cashaddr[0 if self.main else 1]
 
+    def p2pkh_address(self, pub):
+        return b58check_encode(self.p2pkh + hash160(pub))
+
     def p2sh_address(self, redeem):
         h = hash160(redeem)
         return cashaddr_encode(self.cash, 1, h) if self.cash else b58check_encode(self.p2sh + h)
 
-    def script_for(self, address, segwit_ok=True):
+    def script_for(self, address):
         """scriptPubKey that pays an address. Raises when it isn't this coin's."""
         address = address.strip()
         if self.cash:
             got = cashaddr_decode(address, self.cash)
             if got:
-                return _p2sh(got[1]) if got[0] else _p2pkh(got[1])
+                return _p2sh(got[1]) if got[0] else p2pkh_script(got[1])
         if self.hrp:
             got = segwit_script(address, self.hrp)
             if got:
-                if not segwit_ok:
-                    raise SwapError("SegWit is not active on %s yet, so coins sent to %s could be "
-                                    "taken by anyone. Use a legacy address." % (self.coin.name, address))
+                if self.coin.symbol == "NYC":
+                    # Safe only once most mining power enforces SegWit, which a node can't tell us.
+                    raise SwapError("nyc1 addresses are not safe yet: miners on older versions let anyone "
+                                    "spend from them. Use an address that starts with R.")
                 return got
         raw = b58check_decode(address)
         if raw and len(raw) == len(self.p2pkh) + 20 and raw[:-20] == self.p2pkh:
-            return _p2pkh(raw[-20:])
+            return p2pkh_script(raw[-20:])
         # The older shared prefixes (LTC "3...", NYC 52) are only read, never written.
         old = self.coin.extra_p2sh if self.main else (b"\xc4",) if self.coin.symbol != "DASH" else ()
         if raw and len(raw) == len(self.p2sh) + 20 and raw[:-20] in (self.p2sh,) + tuple(old):
@@ -220,7 +224,7 @@ class Net:
         raise SwapError("%r is not a usable %s address" % (address, self.coin.name))
 
 
-def _p2pkh(h):
+def p2pkh_script(h):
     return b"\x76\xa9\x14" + h + b"\x88\xac"
 
 
@@ -305,7 +309,7 @@ class Node:
         return sorted(times)[len(times) // 2]
 
     def check(self, now):
-        """Refuse to go on with the wrong chain, a stale node, or missing lock rules."""
+        """Refuse to go on with the wrong chain, a stale node, or a missing time lock rule."""
         info = self.rpc("getblockchaininfo")
         c, height = self.coin, self.height()
         is_main = info["chain"] == "main"
@@ -326,18 +330,7 @@ class Node:
                                "is behind or the clock is wrong." % (c.symbol, age // 60))
             if height < c.cltv_height:
                 raise SwapError("%s time locks are not active at block %d" % (c.symbol, height))
-        if c.symbol == "NYC":
-            csv = (info.get("softforks") or {}).get("csv") or {}
-            if not csv.get("active"):
-                raise SwapError("this NewYorkCoin node does not enforce CSV time locks yet. "
-                                "NewYorkCoin Core v2 past block 13,000,000 is required.")
         return info
-
-    def segwit_active(self):
-        if self.coin.symbol != "NYC":
-            return True
-        forks = self.rpc("getblockchaininfo").get("softforks") or {}
-        return bool((forks.get("segwit") or {}).get("active"))
 
     def output(self, txid, vout, mempool):
         """An unspent output as {value, spk, confirmations}, or None if spent or unknown."""

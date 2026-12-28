@@ -12,7 +12,7 @@ import chains
 import nycswap
 import swaptx
 from chains import Net, SwapError
-from swaptx import OP_CLTV, OP_CSV, contract, csv_sequence, new_key, pubkey, sha256
+from swaptx import coin_contract, new_key, nyc_contract, pubkey, sha256
 
 
 class Crypto(unittest.TestCase):
@@ -51,16 +51,32 @@ class Crypto(unittest.TestCase):
             self.assertLessEqual(utils.decode_dss_signature(sig)[1], swaptx.N // 2)
 
 
+    def test_verify(self):
+        key, digest = new_key(), sha256(b"m")
+        sig = swaptx.sign(key, digest)
+        self.assertTrue(swaptx.verify(pubkey(key), digest, sig))
+        self.assertFalse(swaptx.verify(pubkey(new_key()), digest, sig))
+        self.assertFalse(swaptx.verify(pubkey(key), sha256(b"n"), sig))
+        for bad in (b"", b"\x30", sig[:-1], sig + b"\0", bytes(71)):
+            self.assertFalse(swaptx.verify(pubkey(key), digest, bad))
+
+
 class Contract(unittest.TestCase):
-    def test_rejects_unsafe_locks(self):
-        a, b = pubkey(new_key()), pubkey(new_key())
-        h = sha256(b"x")
-        for op, value in ((OP_CLTV, 800000), (OP_CLTV, 0xffffffff), (OP_CSV, 100), (OP_CSV, 1 << 22),
-                          (OP_CSV, 1 << 31 | 1 << 22 | 5), (0x61, 5)):
-            with self.assertRaises(ValueError):
-                contract(h, a, b, op, value)
-        contract(h, a, b, OP_CSV, csv_sequence(338))
-        contract(h, a, b, OP_CLTV, 1800000000)
+    def test_rejects_bad_parameters(self):
+        a, b, h = pubkey(new_key()), pubkey(new_key()), sha256(b"x")
+        for deadline in (0, 800000, 0xffffffff):
+            self.assertRaises(ValueError, coin_contract, h, a, b, deadline)
+        coin_contract(h, a, b, 1800000000)
+        self.assertRaises(ValueError, nyc_contract, h[:31], a, b)
+        self.assertRaises(ValueError, nyc_contract, h, b"\x02" + (5).to_bytes(32, "big"), b)
+
+    def test_nyc_contract_has_no_script_time_lock(self):
+        # Miners disagree about these opcodes, so the NYC side must never rely on them.
+        # Keys and hashes are data, so blank them before looking.
+        a, b, h = pubkey(new_key()), pubkey(new_key()), sha256(b"x")
+        code = nyc_contract(h, a, b).replace(a, b"").replace(b, b"").replace(h, b"")
+        self.assertNotIn(0xb1, code)
+        self.assertNotIn(0xb2, code)
 
     def test_secret_parsing(self):
         secret, redeem = new_key(), b"\x63" * 120
@@ -104,13 +120,14 @@ class Addresses(unittest.TestCase):
                     "bc1p38j9r5y49hruaue7wxjce0updqjuyyx0kh56v8s25huc6995vvpql3jow4"):
             self.assertRaises(SwapError, Net("BTC", "main").script_for, bad)
 
-    def test_nyc_segwit_waits_for_activation(self):
+    def test_nyc_segwit_is_refused(self):
         prog = chains._regroup(self.H, 8, 5, True)
         expand = [ord(c) >> 5 for c in "nyc"] + [0] + [ord(c) & 31 for c in "nyc"]
         chk = chains._bech32_polymod(expand + [0] + prog + [0] * 6) ^ 1
         text = "nyc1" + "".join(chains.B32[d] for d in [0] + prog + [(chk >> 5 * (5 - i)) & 31 for i in range(6)])
-        self.assertRaises(SwapError, Net("NYC", "main").script_for, text, False)
-        self.assertEqual(Net("NYC", "main").script_for(text, True), b"\0\x14" + self.H)
+        self.assertEqual(chains.segwit_script(text, "nyc"), b"\0\x14" + self.H)  # well formed
+        with self.assertRaisesRegex(SwapError, "not safe yet"):
+            Net("NYC", "main").script_for(text)
 
 
 class Messages(unittest.TestCase):
@@ -127,8 +144,8 @@ class Messages(unittest.TestCase):
 
     def test_time_limits_fit_together(self):
         p = nycswap.Policy
-        self.assertGreaterEqual(p.nyc_lock, p.coin_lock + p.gap)
-        self.assertGreaterEqual(p.coin_lock, p.min_coin_lock)
+        self.assertGreater(p.nyc_lock - p.gap, p.min_coin_lock)
+        self.assertGreaterEqual(p.gap, 12 * nycswap.HOUR)
         self.assertGreater(p.min_coin_lock, p.last_pay)
         self.assertGreater(p.last_pay, p.claim_window)
 

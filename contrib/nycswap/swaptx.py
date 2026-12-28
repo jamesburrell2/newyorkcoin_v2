@@ -164,14 +164,34 @@ def sign(key, digest):
             return b"\x30" + bytes([len(body)]) + body
 
 
-# --- script and contract --------------------------------------------------
+def _point(pub):
+    x = int.from_bytes(pub[1:], "big")
+    y = pow(pow(x, 3, P) + 7, (P + 1) // 4, P)
+    return x, y if y & 1 == pub[0] & 1 else P - y
+
+
+def verify(pub, digest, sig):
+    """Check a signature. Accepts only the strict, low-S form that sign makes."""
+    try:
+        r_len = sig[3]
+        r, s = sig[4:4 + r_len], sig[6 + r_len:]
+        r, s = int.from_bytes(r, "big"), int.from_bytes(s, "big")
+        body = _der_int(r) + _der_int(s)
+    except IndexError:
+        return False
+    if sig != b"\x30" + bytes([len(body)]) + body or not (0 < r < N and 0 < s <= N // 2) or not is_pubkey(pub):
+        return False
+    w = pow(s, -1, N)
+    z = int.from_bytes(digest, "big")
+    point = _add(_mul(z * w % N, G), _mul(r * w % N, _point(pub)))
+    return point is not None and point[0] % N == r
+
+
+# --- script and contracts -------------------------------------------------
 
 LOCKTIME_THRESHOLD = 500000000  # below this, nLockTime is a height
-SEQ_TIME_FLAG = 1 << 22         # BIP68: the relative lock counts time
-SEQ_GRANULARITY = 512           # BIP68: seconds per unit
+TX_VERSION = 1                  # NYC v1.3 nodes don't relay version 2
 SEQ_RBF = 0xfffffffd            # replaceable, and lets nLockTime apply
-
-OP_CLTV, OP_CSV = 0xb1, 0xb2
 
 
 def compact(n):
@@ -195,38 +215,38 @@ def script_num(n):
     return n.to_bytes(n.bit_length() // 8 + 1, "little")
 
 
-def csv_sequence(units):
-    if not 0 < units <= 0xffff:
-        raise ValueError("relative lock out of range")
-    return SEQ_TIME_FLAG | units
-
-
-def contract(secret_hash, claim_pub, refund_pub, lock_op, lock_value):
-    """The hash time-locked contract, used unchanged on every chain.
-
-    IF    the 32-byte secret behind secret_hash + a signature by claim_pub
-    ELSE  the time lock has passed              + a signature by refund_pub
-
-    OP_SIZE pins the secret to 32 bytes. Without it, a secret that one chain
-    accepts and another rejects as too long would let its owner take both sides.
-    """
+def _claim_branch(secret_hash, claim_pub, refund_pub):
     if len(secret_hash) != 32 or not is_pubkey(claim_pub) or not is_pubkey(refund_pub):
         raise ValueError("bad contract parameters")
-    if lock_op == OP_CLTV and not LOCKTIME_THRESHOLD <= lock_value < 0xffffffff:
-        raise ValueError("absolute lock must be a time")
-    if lock_op == OP_CSV and not (lock_value & SEQ_TIME_FLAG and lock_value & 0xffff
-                                  and lock_value & ~(SEQ_TIME_FLAG | 0xffff) == 0):
-        raise ValueError("relative lock must be a time")
-    if lock_op not in (OP_CLTV, OP_CSV):
-        raise ValueError("unknown lock")
+    # SIZE pins the secret to 32 bytes. Without it, a secret that one chain accepts
+    # and another rejects as too long would let its owner take both sides.
     return (b"\x63"                                  # IF
             + b"\x82\x01\x20\x88"                    # SIZE 32 EQUALVERIFY
             + b"\xa8" + push(secret_hash) + b"\x88"  # SHA256 <hash> EQUALVERIFY
             + push(claim_pub) + b"\xac"              # <claim> CHECKSIG
-            + b"\x67"                                # ELSE
-            + push(script_num(lock_value)) + bytes([lock_op]) + b"\x75"
-            + push(refund_pub) + b"\xac"             # <refund> CHECKSIG
-            + b"\x68")                               # ENDIF
+            + b"\x67")                               # ELSE
+
+
+def coin_contract(secret_hash, claim_pub, refund_pub, deadline):
+    """The other coin: claim with the secret, or refund alone after the deadline (CLTV)."""
+    if not LOCKTIME_THRESHOLD <= deadline < 0xffffffff:
+        raise ValueError("the deadline must be a time")
+    return (_claim_branch(secret_hash, claim_pub, refund_pub)
+            + push(script_num(deadline)) + b"\xb1\x75"  # <deadline> CHECKLOCKTIMEVERIFY DROP
+            + push(refund_pub) + b"\xac\x68")           # <refund> CHECKSIG ENDIF
+
+
+def nyc_contract(secret_hash, claim_pub, refund_pub):
+    """NYC: claim with the secret, or refund with both signatures.
+
+    There is no time lock in the script, because NYC miners run versions that
+    disagree about which script time locks exist. The refund is a transaction
+    both people sign before the deposit is made, and its nLockTime holds it back.
+    Every version since the first has enforced nLockTime.
+    """
+    return (_claim_branch(secret_hash, claim_pub, refund_pub)
+            + push(refund_pub) + b"\xad"                 # <refund> CHECKSIGVERIFY
+            + push(claim_pub) + b"\xac\x68")            # <claim> CHECKSIG ENDIF
 
 
 def p2sh_script(redeem):
@@ -290,7 +310,7 @@ class Spend:
                 + struct.pack("<I", self.sequence) + compact(len(self.outs)) + self._outputs())
         if self.style == "zip244":
             return self._header() + body + b"\0\0\0"  # no Sapling, no Orchard
-        return struct.pack("<I", 2) + body + struct.pack("<I", self.locktime)
+        return struct.pack("<I", TX_VERSION) + body + struct.pack("<I", self.locktime)
 
     def digest(self):
         """The hash to sign and the hash type byte that goes with it."""
@@ -299,7 +319,7 @@ class Spend:
         if self.style == "legacy":
             return hash256(self.serialize(self.script_code) + struct.pack("<I", 1)), 0x01
         if self.style == "forkid":
-            return hash256(struct.pack("<I", 2) + hash256(self.outpoint) + hash256(seq)
+            return hash256(struct.pack("<I", TX_VERSION) + hash256(self.outpoint) + hash256(seq)
                            + self.outpoint + code + struct.pack("<q", self.value) + seq
                            + hash256(self._outputs())
                            + struct.pack("<II", self.locktime, 0x41)), 0x41
@@ -328,3 +348,11 @@ class Spend:
 
     def refund(self, key):
         return self.serialize(push(self.signature(key)) + b"\x00" + push(self.script_code))
+
+    def joint_refund(self, key, other_signature):
+        return self.serialize(push(other_signature) + push(self.signature(key)) + b"\x00"
+                              + push(self.script_code))
+
+    def plain(self, key):
+        """Spend an ordinary P2PKH output."""
+        return self.serialize(push(self.signature(key)) + push(pubkey(key)))

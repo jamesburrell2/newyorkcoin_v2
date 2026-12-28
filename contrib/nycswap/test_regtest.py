@@ -19,13 +19,12 @@ import time
 import nycswap
 from chains import COIN, Node, NodeDown, SwapError, b58check_encode
 from nycswap import HOUR, Policy, Store, Swap, accept_offer, make_offer
-from swaptx import (OP_CSV, SEQ_RBF, Spend, contract, csv_sequence, hash160, new_key, p2sh_script,
-                    pubkey, push, sha256)
+from swaptx import N, Spend, hash160, new_key, nyc_contract, p2sh_script, pubkey, sha256
 
 
 class QuickPolicy(Policy):
     """For Zebra, whose clock can't be moved: seconds instead of hours for the coin."""
-    coin_lock, min_coin_lock, last_pay, claim_window = 25, 0, 0, 0
+    nyc_lock, gap, min_coin_lock, last_pay, claim_window = 24 * HOUR + 30, 24 * HOUR, 0, 0, 0
 
 
 def free_port():
@@ -93,7 +92,7 @@ class Chain:
         fee = self.fee
         tx = Spend(self.node.coin.style, txid, vout, have, self.pkh, self.pkh, spk, value,
                    branch_id=self.node.branch_id(), extra_outputs=[(have - value - fee, self.pkh)])
-        raw = tx.serialize(push(tx.signature(self.key)) + push(pubkey(self.key)))
+        raw = tx.plain(self.key)
         self.last_payment = raw
         return self.node.broadcast(raw)
 
@@ -152,10 +151,10 @@ class Test:
 
     def wait_coin_deadline(self, swap):
         if self.coin.zebra:
-            time.sleep(max(0, swap.s["coin_deadline"] + 2 - time.time()))
+            time.sleep(max(0, swap.coin_deadline() + 2 - time.time()))
             self.coin.mine(12)
         else:
-            self.advance(swap.s["coin_deadline"] - self.t + 1)
+            self.advance(swap.coin_deadline() - self.t + 1)
 
     def start(self):
         """Offer, accept and reply, through the same messages people would send."""
@@ -181,21 +180,38 @@ class Test:
         assert expect in text, "%s: expected %r, got %r" % (who, expect, text)
         return done
 
-    def pay(self, who, which, value=None):
-        swap = self.get(who)
-        chain = self.nyc if which == "nyc" else self.coin
-        # The printed address must lead to the contract, because that is what people pay.
-        spk = chain.node.net.script_for(swap.address(which))
-        assert spk == p2sh_script(swap.side(which)[1])
-        txid = chain.pay(spk, value or self.want[which])
-        chain.mine(1)
-        return txid
+    def pay(self, value=None):
+        """The taker pays the printed coin address."""
+        swap = self.get("taker")
+        spk = self.coin.node.net.script_for(swap.address("coin"))
+        assert spk == p2sh_script(swap.coin_contract())
+        self.coin.pay(spk, value or self.want["coin"])
+        self.coin.mine(1)
+
+    def stage(self, value=None):
+        """The maker pays the maker's own waiting address."""
+        swap = self.get("maker")
+        spk = self.nyc.node.net.script_for(self.nyc.node.net.p2pkh_address(bytes.fromhex(swap.s["stage_pub"])))
+        self.nyc.pay(spk, value or self.want["nyc"] + nycswap.NYC_FEE)
+        self.nyc.mine(1)
+
+    def lock_message(self):
+        self.stage()
+        self.step("maker", "1 of 6 confirmations")
+        self.nyc.mine(5)
+        self.step("maker", "ready to lock")
+        swap = self.get("maker")
+        return swap.lock_message(swap.s["fund_txid"])
 
     def nyc_locked(self):
         self.start()
-        self.step("maker", "Pay exactly 1000 NYC")
+        self.step("maker", "Pay 1000.001 NYC")
+        self.step("taker", "import the lock message")
+        signature = self.get("taker").import_message(self.lock_message())
         self.step("taker", "Don't pay anything yet")
-        self.pay("maker", "nyc")
+        self.get("maker").import_message(signature)
+        self.step("maker", "NYC deposit sent")
+        self.nyc.mine(1)
         self.step("taker", "1 of 120 confirmations. Don't pay")
         self.nyc.mine(119)
         self.step("maker", "Your NYC is locked")
@@ -203,8 +219,7 @@ class Test:
     def both_locked(self):
         self.nyc_locked()
         self.step("taker", "The NYC deposit is good")
-        self.get("maker").import_message(self.get("taker").deposit_message())
-        self.pay("taker", "coin")
+        self.pay()
         self.step("taker", "is locked")
 
     def rejected(self, chain, raw, why=""):
@@ -212,7 +227,7 @@ class Test:
             chain.node.broadcast(raw)
         except SwapError as e:
             # A refusal over fees or format would prove nothing about the contract.
-            assert any(w in str(e).lower() for w in ("script", "final", "bip68", "locktime", "lock time")), e
+            assert any(w in str(e).lower() for w in ("script", "final", "locktime", "lock time")), e
             assert why in str(e), "%s not in %s" % (why, e)
         else:
             raise AssertionError("the node accepted a spend it should have refused")
@@ -226,6 +241,13 @@ class Test:
 
     def chain_of(self, which):
         return self.nyc if which == "nyc" else self.coin
+
+    def refused(self, action):
+        try:
+            action()
+        except SwapError:
+            return
+        raise AssertionError("accepted a bad message")
 
     # scenarios
 
@@ -274,48 +296,104 @@ class Test:
         self.paid_out("taker", "coin")
 
     def test_bad_spends(self):
-        """Every way to steal from either contract, checked by the real node."""
+        """Ways to steal from either contract, all checked by the real node."""
         self.both_locked()
         maker, taker = self.get("maker"), self.get("taker")
+        secret = bytes.fromhex(maker.s["secret"])
         for which, chain, owner, other in (("nyc", self.nyc, maker, taker), ("coin", self.coin, taker, maker)):
             node, redeem, _ = owner.side(which)
             dep = owner.find_deposit(which)
             refund_key = bytes.fromhex(owner.s[which + "_refund_key"])
             claim_key = bytes.fromhex(other.s[which + "_claim_key"])
-            lock = {"sequence": csv_sequence(owner.s["nyc_units"])} if which == "nyc" else \
-                {"locktime": owner.s["coin_deadline"]}
 
             def tx(**k):
                 return Spend(node.coin.style, dep["txid"], dep["vout"], dep["value"], p2sh_script(redeem),
                              redeem, chain.pkh, dep["value"] - chain.fee, branch_id=node.branch_id(), **k)
-            self.rejected(chain, tx().claim(claim_key, b"\1" * 32))
-            self.rejected(chain, tx().claim(refund_key, bytes.fromhex(maker.s["secret"])))
-            self.rejected(chain, tx(**lock).refund(claim_key))
-            self.rejected(chain, tx().refund(refund_key))                       # no lock at all
-            self.rejected(chain, tx(sequence=0xffffffff, locktime=lock.get("locktime", 0)).refund(refund_key))
+            bad = [tx().claim(claim_key, b"\1" * 32), tx().claim(refund_key, secret)]
             if which == "nyc":
-                self.rejected(chain, tx(sequence=csv_sequence(1)).refund(refund_key))
-                self.rejected(chain, tx(sequence=SEQ_RBF, locktime=self.t).refund(refund_key))
+                good = maker.nyc_refund(dep["txid"])
+                sig = bytes.fromhex(maker.s["refund_signatures"][dep["txid"]])
+                early = maker.nyc_refund(dep["txid"])
+                early.locktime = 0
+                final = maker.nyc_refund(dep["txid"])
+                final.sequence = 0xffffffff
+                bad += [good.joint_refund(refund_key, sig),               # signed, but too early
+                        early.joint_refund(refund_key, sig),              # date removed
+                        final.joint_refund(refund_key, sig),              # date switched off
+                        tx().joint_refund(refund_key, tx().signature(refund_key)),  # maker signs for both
+                        tx().joint_refund(claim_key, tx().signature(claim_key)),    # taker signs for both
+                        good.claim(refund_key, secret)]
                 # The same through a block, so that consensus decides and not just relay policy.
-                for raw in (tx(**lock).refund(refund_key), tx(sequence=csv_sequence(1)).refund(refund_key),
-                            tx().claim(claim_key, b"\1" * 32)):
+                for raw in bad:
                     try:
                         chain.node.rpc("generateblock", chain.addr, [raw.hex()])
                     except SwapError as e:
                         assert "TestBlockValidity" in str(e), e
                     else:
                         raise AssertionError("a block with an invalid spend was accepted")
+            else:
+                date = owner.coin_deadline()
+                bad += [tx(locktime=date).refund(refund_key), tx(locktime=date).refund(claim_key),
+                        tx().refund(refund_key), tx(locktime=1).refund(refund_key),
+                        tx(sequence=0xffffffff, locktime=date).refund(refund_key)]
+            for raw in bad:
+                self.rejected(chain, raw)
 
     def test_secret_length(self):
         """A 31- or 33-byte secret with a matching hash must not open a contract."""
         k = new_key()
         for size in (31, 33):
             secret = b"\7" * size
-            redeem = contract(sha256(secret), pubkey(k), pubkey(k), OP_CSV, csv_sequence(5))
+            redeem = nyc_contract(sha256(secret), pubkey(k), pubkey(k))
             txid = self.nyc.pay(p2sh_script(redeem), 10 * COIN)
             self.nyc.mine(1)
-            spend = Spend("legacy", txid, 0, 10 * COIN, p2sh_script(redeem), redeem, self.nyc.pkh, 9 * COIN)
+            spend = Spend("legacy", txid, 0, 10 * COIN, p2sh_script(redeem), redeem, self.nyc.pkh,
+                          10 * COIN - self.nyc.fee)
             self.rejected(self.nyc, spend.claim(k, secret), "EQUALVERIFY")
+
+    def test_second_deadline_is_never_signed(self):
+        """Two signed dates would let the maker refund early and still claim the coin."""
+        self.start()
+        lock = self.lock_message()
+        first = self.get("taker").import_message(lock)
+        assert first == self.get("taker").import_message(lock)
+        body = nycswap.unpack(lock, "lock")
+        for change in ({"nyc_deadline": body["nyc_deadline"] + HOUR}, {"terms": "00" * 32}, {"hash": "00" * 32}):
+            self.refused(lambda: self.get("taker").import_message(nycswap.pack("lock", dict(body, **change))))
+        # Another transaction with the same date is fine: that is how a changed deposit id is repaired.
+        assert self.get("taker").import_message(nycswap.pack("lock", dict(body, txid="11" * 32)))
+
+    def test_bad_signature(self):
+        self.start()
+        body = nycswap.unpack(self.get("taker").import_message(self.lock_message()), "signature")
+        for bad in ("", "30", body["signature"][:-2] + "02", body["signature"][:-6] + "000001"):
+            self.refused(lambda: self.get("maker").import_message(nycswap.pack("signature", dict(body, signature=bad))))
+        self.step("maker", "ready to lock")
+
+    def test_changed_deposit_id(self):
+        """A miner alters the deposit's signature, so its id changes. The refund must be signed again."""
+        self.start()
+        signature = self.get("taker").import_message(self.lock_message())
+        self.get("maker").import_message(signature)
+        raw = bytes.fromhex(self.get("maker").s["fund_tx"])
+        r_len = raw[4 + 1 + 36 + 1 + 1 + 3]
+        at = 4 + 1 + 36 + 1 + 1 + 4 + r_len + 1           # length byte of s
+        s = N - int.from_bytes(raw[at + 1:at + 1 + raw[at]], "big")
+        new_s = s.to_bytes(s.bit_length() // 8 + 1, "big")
+        grow = len(new_s) - raw[at]
+        twin = bytearray(raw[:at] + bytes([len(new_s)]) + new_s + raw[at + 1 + raw[at]:])
+        for place in (41, 42, 44):                        # script, push and DER lengths
+            twin[place] += grow
+        self.nyc.node.rpc("generateblock", self.nyc.addr, [bytes(twin).hex()])
+        swap = self.get("maker")
+        swap.s["fund_sent"] = True                        # as if it had been sent and altered on the way
+        swap.save()
+        self.step("maker", "needs a new signature")
+        swap = self.get("maker")
+        again = swap.lock_message(swap.s["nyc_deposit"]["txid"])
+        swap.import_message(self.get("taker").import_message(again))
+        self.advance(49 * HOUR)
+        self.step("maker", "NYC refund sent")
 
     def test_maker_late(self):
         """The maker comes back with too little time left, and must not reveal the secret."""
@@ -326,28 +404,39 @@ class Test:
         assert not self.get("maker").s.get("coin_claim_tx")
 
     def test_taker_late(self):
-        """An old NYC deposit, or a slow payer, must not lead to a second deposit."""
-        self.nyc_locked()
-        self.advance(27 * HOUR)
-        assert self.step("taker", "too old to swap safely")
+        """A slow payer must not make a second deposit."""
         self.nyc_locked()
         self.step("taker", "The NYC deposit is good")
         self.advance(17 * HOUR)
         self.step("taker", "Too late to pay")
 
+    def test_setup_too_slow(self):
+        """The NYC is not locked when the signature arrives late, and comes straight back."""
+        self.start()
+        signature = self.get("taker").import_message(self.lock_message())
+        self.advance(15 * HOUR)
+        self.get("maker").import_message(signature)
+        self.step("maker", "took too long")
+        assert len(self.get("maker").sweep()) == 1
+        assert self.step("maker", "Swap cancelled")
+
     def test_wrong_amounts(self):
         self.start()
-        self.pay("maker", "nyc", 999 * COIN)
-        self.nyc.mine(120)
-        self.step("taker", "Don't pay anything yet")
-        self.step("maker", "Pay exactly")
-        assert "999" in self.get("maker").s["notes"][0]
-        self.pay("maker", "nyc")
-        self.step("maker", "NYC deposit found")
-        assert "can be refunded after" in self.get("maker").sweep()[0]
-        self.advance(49 * HOUR)
+        self.stage(999 * COIN)
+        self.step("maker", "Pay 1000.001 NYC")
+        signature = self.get("taker").import_message(self.lock_message())
+        self.get("maker").import_message(signature)
+        self.step("maker", "NYC deposit sent")
         got = self.get("maker").sweep()
-        assert len(got) == 1 and "999 refunded" in got[0], got
+        assert len(got) == 1 and "999 NYC returned" in got[0], got
+        self.nyc.mine(120)
+        self.step("taker", "The NYC deposit is good")
+        self.pay(self.want["coin"] - 1000)
+        self.step("taker", "The NYC deposit is good")
+        assert self.get("taker").s["notes"]
+        assert "can be refunded after" in self.get("taker").sweep()[0]
+        self.wait_coin_deadline(self.get("taker"))
+        assert "refunded in" in self.get("taker").sweep()[0]
 
     def test_reorg(self):
         """The NYC deposit vanishes after the taker was told to pay."""
@@ -356,11 +445,13 @@ class Test:
         block = self.get("taker").s["nyc_deposit"]["block"]
         self.nyc.node.rpc("invalidateblock", block)
         self.nyc.mine(1)
-        self.step("taker", "disappeared from the chain. Do NOT pay")
+        self.step("taker", "Don't pay anything yet")
         with contextlib.suppress(SwapError):  # it may still be in the mempool
             self.nyc.node.broadcast(self.nyc.last_payment)
         self.nyc.mine(1)
-        self.step("taker", "Do NOT pay yet")
+        self.step("maker", "NYC deposit sent")  # it sends the deposit again by itself
+        self.nyc.mine(1)
+        self.step("taker", "1 of 120 confirmations. Don't pay")
         self.nyc.mine(120)
         self.step("taker", "The NYC deposit is good")
 
@@ -378,17 +469,13 @@ class Test:
         body = nycswap.unpack(self.get("taker").accept_message(), "accept")
         body["nyc_claim_pub"] = pubkey(new_key()).hex()
         for text in (nycswap.pack("accept", body), nycswap.pack("accept", dict(body, hash="00" * 32))):
-            try:
-                self.get("maker").import_message(text)
-            except SwapError:
-                pass
-            else:
-                raise AssertionError("accepted a changed message")
+            self.refused(lambda: self.get("maker").import_message(text))
         assert self.get("maker").s["nyc_claim_pub"] == other["nyc_claim_pub"]
 
     EVERY_COIN = ["test_full_swap", "test_secret_from_unmined_claim", "test_both_refund", "test_bad_spends",
                   "test_nyc_node_down_refund"]
-    ONCE = ["test_secret_length", "test_maker_late", "test_taker_late", "test_wrong_amounts", "test_reorg",
+    ONCE = ["test_secret_length", "test_second_deadline_is_never_signed", "test_bad_signature",
+            "test_changed_deposit_id", "test_setup_too_slow", "test_maker_late", "test_taker_late", "test_wrong_amounts", "test_reorg",
             "test_messages_cannot_change_the_deal"]
 
 
