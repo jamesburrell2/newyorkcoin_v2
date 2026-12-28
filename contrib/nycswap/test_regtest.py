@@ -22,9 +22,13 @@ from nycswap import HOUR, Policy, Store, Swap, accept_offer, make_offer
 from swaptx import N, Spend, hash160, new_key, nyc_contract, p2sh_script, pubkey, sha256
 
 
-class QuickPolicy(Policy):
-    """For Zebra, whose clock can't be moved: seconds instead of hours for the coin."""
-    nyc_lock, gap, min_coin_lock, last_pay, claim_window = 24 * HOUR + 30, 24 * HOUR, 0, 0, 0
+def zebra_policy(node, now):
+    """Zebra's regtest clock starts in 2011 and gains about a second every two blocks, and can't
+    be set. Move the coin's date onto that clock, and switch off limits that compare it with now."""
+    class ZebraPolicy(Policy):
+        gap = Policy.nyc_lock + now - node.median_time(node.height()) - 15
+        min_coin_lock = last_pay = claim_window = -10**10
+    return ZebraPolicy
 
 
 def free_port():
@@ -131,19 +135,14 @@ class Test:
         self.nyc, self.coin, self.root = nyc, coin, root
         self.t = int(time.time())
         self.count = 0
-        self.policy = QuickPolicy if coin.zebra else Policy
+        self.policy = Policy
         self.nodes = {"NYC": nyc.node, coin.symbol: coin.node}
 
     def clock(self):
-        return int(time.time()) if self.coin.zebra else self.t
+        return self.t
 
     def advance(self, seconds):
         """Move time on both chains, and mine enough for the median to follow."""
-        if self.coin.zebra:
-            self.t = max(self.t, int(time.time())) + seconds
-            self.nyc.set_time(self.t)
-            self.nyc.mine(12)
-            return
         self.t += seconds
         for c in (self.nyc, self.coin):
             c.set_time(self.t)
@@ -151,14 +150,16 @@ class Test:
 
     def wait_coin_deadline(self, swap):
         if self.coin.zebra:
-            time.sleep(max(0, swap.coin_deadline() + 2 - time.time()))
-            self.coin.mine(12)
+            while self.coin.node.median_time(self.coin.node.height()) <= swap.coin_deadline():
+                self.coin.mine(10)
         else:
             self.advance(swap.coin_deadline() - self.t + 1)
 
     def start(self):
         """Offer, accept and reply, through the same messages people would send."""
         self.count += 1
+        if self.coin.zebra:
+            self.policy = zebra_policy(self.coin.node, self.t)
         stores = [Store(os.path.join(self.root, "%s-%d-%s" % (self.coin.symbol, self.count, r)))
                   for r in ("maker", "taker")]
         self.want = {"nyc": 1000 * COIN, "coin": COIN // 2 if self.coin.symbol != "DOGE" else 100 * COIN}

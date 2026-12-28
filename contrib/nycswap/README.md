@@ -4,9 +4,9 @@ Swap NewYorkCoin directly with another person for **BTC, LTC, DOGE, BCH, DASH or
 ZEC**. There is no exchange and nobody holds the coins in between. Either both
 people get what they agreed on, or both can take their own coins back.
 
-> **Experimental.** Tested only on private regtest chains. It has not been
-> audited and has never moved real coins. Start with amounts you can afford to
-> lose.
+> **Experimental.** Tested only on private regtest chains, with NewYorkCoin Core
+> v2.1.1 on the NYC side. It has not been audited, has never moved real coins, and
+> has not been run against v1.3 or v1.14 nodes.
 
 Needs Python 3.8 or newer and nothing else.
 
