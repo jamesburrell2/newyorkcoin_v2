@@ -86,9 +86,10 @@ itself a fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin).
 
 #### Planned
 
-10. **Atomic Swaps** — cross-chain atomic swaps with Bitcoin, Litecoin, and other
-   HTLC-compatible chains, enabling trustless peer-to-peer NYC exchanges without
-   a centralised intermediary.
+10. **Atomic Swaps** — direct peer-to-peer swaps between NYC and BTC, LTC, DOGE,
+   BCH, DASH or ZEC without a centralised intermediary. An **experimental**
+   command-line tool is in [`contrib/nycswap`](contrib/nycswap/README.md). It has
+   been tested only on regtest and needs an independent review before real use.
 
 11. **NYC Ordinals** — an ordinals/inscription protocol for the NYC chain,
     analogous to Bitcoin Ordinals. NYC's 30-second blocks and low fees make it
@@ -362,7 +363,7 @@ OP_RETURN  (or anywhere in scriptSig)
 | DNS seed servers | ⚠️ Offline — use `addnode` |
 | Checkpoints | 🔲 Planned |
 | Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc` (External RPC mode) |
-| Atomic Swaps | 🔲 Planned |
+| Atomic Swaps | 🧪 Experimental tool in `contrib/nycswap` |
 | NYC Ordinals | 🔲 Planned |
 | SegWit activation | 🔜 Scheduled — block **13,500,000** (~late Feb 2027) |
 | Taproot activation | 🔜 Scheduled — BIP9 bit 2 signaling blocks **14M–16M** (opens ~Aug 2027) |
