@@ -555,6 +555,11 @@ BOOST_AUTO_TEST_CASE(versionbits_computeblockversion)
     // ACTIVE and FAILED states in roughly the way we expect
     for (const auto& chain_name : { CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
         const auto chainParams = CreateChainParams(*m_node.args, chain_name);
+        if (chain_name == CBaseChainParams::MAIN) {
+            // Mainnet blocks carry our chain ID and a base version instead of BIP9 bits.
+            BOOST_CHECK_EQUAL(ComputeBlockVersion(nullptr, chainParams->GetConsensus()), 0x07C10005);
+            continue;
+        }
         for (int i = 0; i < (int)Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++i) {
             check_computeblockversion(chainParams->GetConsensus(), static_cast<Consensus::DeploymentPos>(i));
         }
