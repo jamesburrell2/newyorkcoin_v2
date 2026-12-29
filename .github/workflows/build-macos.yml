@@ -15,7 +15,7 @@ on:
 jobs:
   build-macos:
     # Apple silicon only: Homebrew no longer has ready-made libraries for Intel Macs,
-    # and compiling them all here takes longer than the time limit.
+    # and compiling them here takes about 80 minutes.
     runs-on: macos-15
     timeout-minutes: 120
     env:
