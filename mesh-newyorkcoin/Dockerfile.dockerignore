@@ -1,0 +1,6 @@
+.git
+**/*.o
+**/*.a
+**/.env
+**/.cookie
+**/data

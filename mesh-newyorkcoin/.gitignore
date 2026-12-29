@@ -1,0 +1,6 @@
+/mesh-newyorkcoin
+/data/
+/cli-data*/
+.env
+.cookie
+!/Makefile
