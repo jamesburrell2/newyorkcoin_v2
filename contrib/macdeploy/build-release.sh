@@ -157,9 +157,34 @@ session() {
 }
 if ! session; then
   cat /tmp/qt.log; tail -20 "$DATA/regtest/debug.log" || true
-  echo "The app did not run or close cleanly. Trying again in the debugger:"
-  session sudo lldb -b -o run -k "bt all" -k quit -- || true
-  cat /tmp/qt.log
+  cat > /tmp/bt.c <<'EOF'
+#include <execinfo.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
+static void handler(int sig, siginfo_t* info, void* ctx) {
+  void* frames[80]; char name[64] = "";
+  pthread_getname_np(pthread_self(), name, sizeof(name));
+  dprintf(2, "CRASH signal %d address %p thread '%s' main %d\n", sig, info->si_addr, name, pthread_main_np());
+  backtrace_symbols_fd(frames, backtrace(frames, 80), 2);
+  _exit(99);
+}
+__attribute__((constructor)) static void init(void) {
+  static char stack[262144];
+  stack_t ss = {.ss_sp = stack, .ss_size = sizeof(stack)};
+  sigaltstack(&ss, 0);
+  struct sigaction sa = {.sa_sigaction = handler, .sa_flags = SA_SIGINFO | SA_ONSTACK};
+  sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGABRT, &sa, 0);
+}
+EOF
+  clang -dynamiclib -o /tmp/bt.dylib /tmp/bt.c
+  for n in 1 2 3 4; do
+    echo "Trying again with a crash printer, $n:"
+    session env DYLD_INSERT_LIBRARIES=/tmp/bt.dylib && echo "closed cleanly" || echo "exit status $?"
+    grep -A80 "^CRASH" /tmp/qt.log | c++filt || true
+  done
+  sleep 20; ls -la ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports || true
   exit 1
 fi
 endstep
