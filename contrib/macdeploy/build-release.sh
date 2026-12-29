@@ -136,41 +136,29 @@ trap restore EXIT
 if [ -n "${CI:-}" ]; then
   for d in "$BREW/opt" "$BREW/Cellar"; do sudo mv "$d" "$d.off"; moved+=("$d"); done
 fi
-"$MNT/$APP/Contents/MacOS/NewYorkCoin-Qt" -regtest -datadir="$DATA" -choosedatadir=0 -server -rpcuser=t -rpcpassword=t -rpcport=27099 >/tmp/qt.log 2>&1 &
-PID=$!
-ok=0
-for _ in $(seq 60); do
-  kill -0 "$PID" 2>/dev/null || break
-  if curl -s --user t:t --data '{"method":"getnetworkinfo"}' http://127.0.0.1:27099/ | tee /tmp/rpc.json | grep -q subversion; then ok=1; break; fi
-  sleep 1
-done
-cat /tmp/qt.log; tail -20 "$DATA/regtest/debug.log" || true
-[ "$ok" = 1 ]
-grep -o '"subversion":"[^"]*"' /tmp/rpc.json
-rpc() { curl -s --user t:t --data "$1" http://127.0.0.1:27099/; echo; }
-sleep 10 # let the window finish opening
-rpc '{"method":"createwallet","params":["test"]}'
-rpc '{"method":"getnewaddress","params":["","legacy"]}'
-kill -0 "$PID"
-rpc '{"method":"stop"}'
-status=0; wait "$PID" || status=$?
-if [ "$status" != 0 ]; then
-  echo "The app exited with status $status"
-  tail -30 "$DATA/regtest/debug.log"
-  sleep 15 # macOS writes the crash report in the background
-  for f in "$HOME"/Library/Logs/DiagnosticReports/NewYorkCoin-Qt*.ips; do
-    python3 - "$f" <<'PY'
-import json, sys
-report = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
-print(report.get("exception"), report.get("termination"))
-images = report["usedImages"]
-for thread in report["threads"]:
-    if thread.get("triggered"):
-        print("crashed thread:", thread.get("name") or thread.get("queue"))
-        for frame in thread["frames"][:40]:
-            print("  ", images[frame["imageIndex"]].get("name"), frame.get("symbol", hex(frame["imageOffset"])))
-PY
+rpc() { curl -s --user t:t --data "$1" http://127.0.0.1:27099/; }
+# Open the app, create a wallet, and quit.  Arguments: a debugger to run it in, if any.
+session() {
+  rm -rf "$DATA" && mkdir "$DATA"
+  "$@" "$MNT/$APP/Contents/MacOS/NewYorkCoin-Qt" -regtest -datadir="$DATA" -choosedatadir=0 \
+    -server -rpcuser=t -rpcpassword=t -rpcport=27099 >/tmp/qt.log 2>&1 &
+  local pid=$!
+  for _ in $(seq 60); do
+    rpc '{"method":"getnetworkinfo"}' | grep -o '"subversion":"[^"]*"' && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
   done
+  sleep 5 # let the window finish opening
+  rpc '{"method":"createwallet","params":["test"]}' &&
+    rpc '{"method":"getnewaddress","params":["","legacy"]}' | grep -q '"error":null' &&
+    rpc '{"method":"stop"}'
+  wait "$pid"
+}
+if ! session; then
+  cat /tmp/qt.log; tail -20 "$DATA/regtest/debug.log" || true
+  echo "The app did not run or close cleanly. Trying again in the debugger:"
+  session sudo lldb -b -o run -k "bt all" -k quit -- || true
+  cat /tmp/qt.log
   exit 1
 fi
 endstep
