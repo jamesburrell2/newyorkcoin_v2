@@ -102,7 +102,7 @@ src/qt/bitcoin-qt.includes
 Makefile
 !depends/Makefile
 src/qt/litecoin-qt
-Litecoin-Qt.app
+NewYorkCoin-Qt.app
 background.tiff*
 
 # Qt Creator

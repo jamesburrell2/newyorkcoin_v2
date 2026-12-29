@@ -2,68 +2,35 @@ name: macOS Build
 
 on:
   push:
-    branches: [ nyc-core-v2.0 ]
+    branches: [ nyc-core-v2.0, claude/project-thread-stkf60 ]
   workflow_dispatch:
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      MAKE_KEEP_GOING: "1"
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: |
-          brew install automake libtool pkg-config boost openssl@3 miniupnpc qt@5 qrencode libnatpmp libevent
+        run: brew install automake libtool pkg-config boost openssl@3 qt@5 qrencode libevent fmt
 
-      - name: Build BDB 4.8 from source
-        run: |
-          # berkeley-db@4 was disabled in Homebrew on 2025-08-24; build from source.
-          BDB_PREFIX="/tmp/bdb4"
-          curl -fsSL https://download.oracle.com/berkeley-db/db-4.8.30.NC.tar.gz | tar xz
-          cd db-4.8.30.NC/build_unix
-          ../dist/configure \
-            --enable-cxx --disable-shared --with-pic \
-            --prefix="$BDB_PREFIX" \
-            CC=clang CXX=clang++
-          make -j$(sysctl -n hw.logicalcpu)
-          make install
-          echo "BDB_PREFIX=$BDB_PREFIX" >> "$GITHUB_ENV"
+      - name: Build, pack and test the app
+        run: contrib/macdeploy/build-release.sh newyorkcoin-macos-${{ matrix.arch }}.dmg
 
-      - name: Configure
-        run: |
-          # Use glibtoolize (brew libtool) explicitly so autoreconf finds ltmain.sh
-          export LIBTOOLIZE="$(brew --prefix libtool)/bin/glibtoolize"
-          autoreconf -fi
-          export PKG_CONFIG_PATH="$(brew --prefix qt@5)/lib/pkgconfig:$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix miniupnpc)/lib/pkgconfig"
-          # Pass CPPFLAGS and LDFLAGS as configure args so AC_CHECK_LIB picks them up
-          ./configure \
-            --disable-tests \
-            --disable-bench \
-            --with-gui=qt5 \
-            --with-boost=$(brew --prefix boost) \
-            --with-boost-libdir=$(brew --prefix boost)/lib \
-            --with-incompatible-bdb \
-            CXXFLAGS="-O2" \
-            CPPFLAGS="-I$(brew --prefix openssl@3)/include -I$BDB_PREFIX/include -I$(brew --prefix boost)/include -I$(brew --prefix miniupnpc)/include" \
-            LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$BDB_PREFIX/lib -L$(brew --prefix boost)/lib"
-
-      - name: Build
-        run: make -j$(sysctl -n hw.logicalcpu)
-
-      - name: Collect artifacts
-        run: |
-          mkdir -p release-macos
-          cp src/qt/nyc-qt release-macos/ 2>/dev/null || true
-          cp src/nycd src/nyc-cli src/nyc-tx src/nyc-wallet release-macos/ 2>/dev/null || true
-
-      - name: Upload macOS binaries
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: NewYorkCoin-Core-macOS
-          path: release-macos/
+          name: NewYorkCoin-Core-macOS-${{ matrix.arch }}
+          path: newyorkcoin-macos-${{ matrix.arch }}.dmg
           retention-days: 30
