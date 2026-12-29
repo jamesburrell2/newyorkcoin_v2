@@ -188,6 +188,17 @@ func (c *Client) GetBlockchainInfo(ctx context.Context) (*BlockchainInfo, error)
 	return info, nil
 }
 
+// SegwitActive reports whether SegWit rules protect outputs from the next block
+// on. Before that, anyone can spend a SegWit output. A node that does not report
+// the rule change counts as not active.
+func (c *Client) SegwitActive(ctx context.Context) (bool, error) {
+	info, err := c.GetBlockchainInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	return info.Softforks[c.params.SegwitFork].Active, nil
+}
+
 // GetPeers returns a list of connected peers.
 func (c *Client) GetPeers(ctx context.Context) ([]*types.Peer, error) {
 	var info []*PeerInfo

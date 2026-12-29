@@ -183,8 +183,10 @@ need it.
 - **Mining rewards** are mostly paid to raw public keys. They belong to the
   `R...` address of that key.
 - **Fees** are optional on NYC, so the suggested fee is 0.
-- **SegWit** (`nyc1...`) addresses cannot be paid through this API before block
-  13,500,000, because anyone could take such coins until then.
+- **SegWit** (`nyc1...`) addresses cannot be paid through this API until miners
+  activate SegWit, because anyone could take such coins until then. On mainnet
+  the API asks the node (`softforks.csv_segwit` in `getblockchaininfo`), which
+  needs nycd v2.1.2 or later. With an older node these payments stay refused.
 - **Amounts** are exact integers. The total supply is larger than a signed
   64-bit number can hold.
 - **Outputs without one owner**, such as bare multisig, are accounts named after

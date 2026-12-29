@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -37,6 +38,15 @@ type fakeNode struct {
 	Node
 	sent string
 	err  error
+
+	segwitActive bool
+	segwitErr    error
+	segwitAsked  int
+}
+
+func (f *fakeNode) SegwitActive(context.Context) (bool, error) {
+	f.segwitAsked++
+	return f.segwitActive, f.segwitErr
 }
 
 func (f *fakeNode) SendRawTransaction(_ context.Context, raw string) (string, error) {
@@ -234,19 +244,32 @@ func verifyAll(t *testing.T, f *fixture, tx *wire.MsgTx) {
 
 func TestSegwitPaymentRefusedBeforeActivation(t *testing.T) {
 	to := "nyc1q92u7kfzrey8peuuzyt8rmn5w3q5xva9ua6u326"
-	f := newFixture(13499998) // the next block, 13,499,999, is not protected
+	f := newFixture(13600000) // past the height that v2.0 to v2.1.1 used
 	ops := []*types.Operation{f.input(0, "-10000000000"), output(1, to, "10000000000")}
 	_, e := f.metadata(ops)
 	require.NotNil(t, e)
 	require.Equal(t, ErrSegwitNotActive.Code, e.Code)
 
-	f = newFixture(13499999)
+	f.node.segwitActive, f.node.segwitErr = true, errors.New("dial tcp 10.0.0.1: refused")
+	_, e = f.metadata(ops)
+	require.Equal(t, ErrNodeConnection, e, "an unknown state must not allow the payment")
+
+	f = newFixture(1) // the node decides, not the height
+	f.node.segwitActive = true
 	m, e := f.metadata(ops)
 	require.Nil(t, e)
 	delete(m, "segwit_active")
 	_, e = f.offline.ConstructionPayloads(context.Background(), &types.ConstructionPayloadsRequest{Operations: ops, Metadata: m})
 	require.NotNil(t, e)
 	require.Equal(t, ErrSegwitNotActive.Code, e.Code)
+}
+
+func TestOrdinaryPaymentDoesNotDependOnSegwitState(t *testing.T) {
+	f := newFixture(1)
+	f.node.segwitErr = errors.New("no answer")
+	_, e := f.metadata([]*types.Operation{f.input(0, "-10000000000"), output(1, keyAddr(key(9)), "1")})
+	require.Nil(t, e)
+	require.Zero(t, f.node.segwitAsked)
 }
 
 func TestMetadataRefusesCoinsThatCannotBeSpentAsStated(t *testing.T) {

@@ -125,6 +125,14 @@ type BlockchainInfo struct {
 	Chain         string `json:"chain"`
 	Blocks        int64  `json:"blocks"`
 	BestBlockHash string `json:"bestblockhash"`
+	// Softforks holds the state of each rule change, by name.
+	Softforks map[string]Softfork `json:"softforks"`
+}
+
+// Softfork is the state of one rule change.
+type Softfork struct {
+	// Active is true when the rules apply to the next block.
+	Active bool `json:"active"`
 }
 
 // PeerInfo is a collection of relevant info about a particular peer.

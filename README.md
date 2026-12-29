@@ -271,8 +271,9 @@ based on Coinbase's own Bitcoin implementation and reads from a running `nycd`.
   payment is returned.
 - **Mining rewards** paid to raw public keys count toward their `R...` address
   and can be spent.
-- **SegWit protection.** Payments to `nyc1...` addresses are refused until SegWit
-  activates at block 13,500,000, because anyone could take such coins before.
+- **SegWit protection.** Payments to `nyc1...` addresses are refused until miners
+  activate SegWit, because anyone could take such coins before. The API asks the
+  node, which must run v2.1.2 or later.
 - **Exact amounts.** Values are never rounded.
 - **Safer operation.** The node login is never logged, the service needs no root
   access, and internal errors are not shown to callers.

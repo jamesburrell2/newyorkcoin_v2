@@ -22,18 +22,20 @@ import (
 var ErrInvalidAddress = errors.New("invalid NewYorkCoin address")
 
 // Params describes how addresses are encoded on one NewYorkCoin network and
-// when SegWit becomes active there. Values mirror nycd's chainparams.cpp.
+// where nycd reports SegWit there. Values mirror nycd's chainparams.cpp.
 type Params struct {
 	Chain *chaincfg.Params
 	// LegacyScriptHashID is the older pay-to-script-hash prefix that nycd still
 	// accepts (SCRIPT_ADDRESS). New addresses use Chain.ScriptHashAddrID.
 	LegacyScriptHashID byte
-	// SegwitHeight is the first block where SegWit rules are enforced. Before
-	// it, a SegWit output can be spent by anyone. Negative means never.
-	SegwitHeight int64
+	// SegwitFork is the name in getblockchaininfo's "softforks" of the rule
+	// change that activates SegWit. Mainnet must not use "segwit": v2.0 to
+	// v2.1.1 report that as active from a fixed height, whether or not miners
+	// enforce it.
+	SegwitFork string
 }
 
-func newParams(name string, net uint32, pubKeyHash, scriptHash, legacyScriptHash byte, hrp string, segwit int64) *Params {
+func newParams(name string, net uint32, pubKeyHash, scriptHash, legacyScriptHash byte, hrp, segwitFork string) *Params {
 	c := chaincfg.MainNetParams
 	c.Name = name
 	c.Net = wire.BitcoinNet(net)
@@ -43,21 +45,16 @@ func newParams(name string, net uint32, pubKeyHash, scriptHash, legacyScriptHash
 	if err := chaincfg.Register(&c); err != nil {
 		panic(fmt.Sprintf("register %s: %v", name, err)) // programming error at start-up only
 	}
-	return &Params{Chain: &c, LegacyScriptHashID: legacyScriptHash, SegwitHeight: segwit}
+	return &Params{Chain: &c, LegacyScriptHashID: legacyScriptHash, SegwitFork: segwitFork}
 }
 
 // The net values only have to be unique inside this process; this program
 // never speaks the peer-to-peer protocol.
 var (
-	MainnetParams = newParams("nyc-mainnet", 0x4e594301, 60, 22, 52, "nyc", 13500000)
-	TestnetParams = newParams("nyc-testnet", 0x4e594302, 113, 58, 196, "tnyc", -1)
-	RegtestParams = newParams("nyc-regtest", 0x4e594303, 111, 58, 196, "rnyc", 0)
+	MainnetParams = newParams("nyc-mainnet", 0x4e594301, 60, 22, 52, "nyc", "csv_segwit")
+	TestnetParams = newParams("nyc-testnet", 0x4e594302, 113, 58, 196, "tnyc", "csv_segwit")
+	RegtestParams = newParams("nyc-regtest", 0x4e594303, 111, 58, 196, "rnyc", "segwit")
 )
-
-// SegwitActiveAt reports whether SegWit rules protect outputs in a block.
-func (p *Params) SegwitActiveAt(height int64) bool {
-	return p.SegwitHeight >= 0 && height >= p.SegwitHeight
-}
 
 // PubKeyToAddress returns the pay-to-public-key-hash address of a public key.
 func PubKeyToAddress(pubKey []byte, p *Params) (string, error) {
