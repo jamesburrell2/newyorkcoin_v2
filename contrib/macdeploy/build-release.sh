@@ -68,7 +68,7 @@ make -j"$JOBS" ${MAKE_KEEP_GOING:+-k}
 endstep
 
 step "Pack $APP"
-rm -rf "$APP" && make appbundle
+rm -rf "$APP" && make appbundle ${KEEP_SYMBOLS:+STRIP=true INSTALL_STRIP_PROGRAM="$PWD/build-aux/install-sh -c"}
 PLIST="$APP/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string "$MACOS_MIN" "$PLIST"
 "$QT/bin/macdeployqt" "$APP" -verbose=1
@@ -147,7 +147,31 @@ done
 cat /tmp/qt.log; tail -20 "$DATA/regtest/debug.log" || true
 [ "$ok" = 1 ]
 grep -o '"subversion":"[^"]*"' /tmp/rpc.json
-curl -s --user t:t --data '{"method":"stop"}' http://127.0.0.1:27099/ >/dev/null
-wait "$PID"
+rpc() { curl -s --user t:t --data "$1" http://127.0.0.1:27099/; echo; }
+sleep 10 # let the window finish opening
+rpc '{"method":"createwallet","params":["test"]}'
+rpc '{"method":"getnewaddress","params":["","legacy"]}'
+kill -0 "$PID"
+rpc '{"method":"stop"}'
+status=0; wait "$PID" || status=$?
+if [ "$status" != 0 ]; then
+  echo "The app exited with status $status"
+  tail -30 "$DATA/regtest/debug.log"
+  sleep 15 # macOS writes the crash report in the background
+  for f in "$HOME"/Library/Logs/DiagnosticReports/NewYorkCoin-Qt*.ips; do
+    python3 - "$f" <<'PY'
+import json, sys
+report = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
+print(report.get("exception"), report.get("termination"))
+images = report["usedImages"]
+for thread in report["threads"]:
+    if thread.get("triggered"):
+        print("crashed thread:", thread.get("name") or thread.get("queue"))
+        for frame in thread["frames"][:40]:
+            print("  ", images[frame["imageIndex"]].get("name"), frame.get("symbol", hex(frame["imageOffset"])))
+PY
+  done
+  exit 1
+fi
 endstep
 echo "Built $OUT ($(uname -m), macOS $MACOS_MIN or newer)"
