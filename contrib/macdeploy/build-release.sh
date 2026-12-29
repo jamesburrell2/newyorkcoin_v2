@@ -72,6 +72,11 @@ rm -rf "$APP" && make appbundle
 PLIST="$APP/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string "$MACOS_MIN" "$PLIST"
 "$QT/bin/macdeployqt" "$APP" -verbose=1
+# Qt's plugins still carry their Homebrew path as their own name.
+while IFS= read -r f; do
+  chmod u+w "$f"
+  install_name_tool -id "@rpath/$(basename "$f")" "$f" 2>/dev/null
+done < <(find "$APP/Contents/PlugIns" -name '*.dylib')
 # Changing library paths breaks signatures, and Apple silicon refuses to run
 # unsigned code.  "-" is an ad-hoc signature: no Apple developer account needed,
 # but macOS asks the user to approve the app the first time it is opened.
