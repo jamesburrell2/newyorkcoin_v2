@@ -295,7 +295,7 @@ jobs:
           name: windows-qt
           path: ${{ steps.pkg.outputs.installer }}
 
-  # ── 4. macOS Qt (one DMG per processor type) ───────────────────────────────
+  # ── 4. macOS Qt (Apple silicon DMG) ─────────────────────────────────────────
   # The release is still published if this fails.
   macos-qt:
     uses: ./.github/workflows/build-macos.yml

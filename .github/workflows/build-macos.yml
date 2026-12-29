@@ -14,17 +14,13 @@ on:
 
 jobs:
   build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: macos-15, arch: arm64, qt: qt@5 }
-          - { runner: macos-15-intel, arch: x86_64 }
-    runs-on: ${{ matrix.runner }}
+    # Apple silicon only: Homebrew no longer has ready-made libraries for Intel Macs,
+    # and compiling them all here takes longer than the time limit.
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       # newyorkcoin-v2.1.2-macos-arm64.dmg in a release, newyorkcoin-macos-arm64.dmg otherwise
-      DMG: newyorkcoin-${{ inputs.name || (inputs.release_tag && format('{0}-', inputs.release_tag)) }}macos-${{ matrix.arch }}.dmg
+      DMG: newyorkcoin-${{ inputs.name || (inputs.release_tag && format('{0}-', inputs.release_tag)) }}macos-arm64.dmg
       FORCE_GIT_TAG: ${{ inputs.ref }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -35,23 +31,14 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Install dependencies
-        run: brew install automake libtool pkg-config boost openssl@3 qrencode libevent fmt ${{ matrix.qt }}
-
-      # Homebrew would spend hours compiling Qt 5 on Intel, so use Qt's own build.
-      - name: Install Qt (Intel)
-        if: ${{ !matrix.qt }}
-        run: |
-          python3 -m venv /tmp/aqt
-          /tmp/aqt/bin/pip install -q aqtinstall==3.3.0
-          /tmp/aqt/bin/aqt install-qt mac desktop 5.15.2 clang_64 -O /tmp/qt
-          echo "QT_DIR=/tmp/qt/5.15.2/clang_64" >> "$GITHUB_ENV"
+        run: brew install automake libtool pkg-config boost openssl@3 qrencode libevent fmt qt@5
 
       - name: Build, pack and test the app
         run: contrib/macdeploy/build-release.sh "$DMG"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NewYorkCoin-Core-macOS-${{ matrix.arch }}
+          name: NewYorkCoin-Core-macOS-arm64
           path: ${{ env.DMG }}
           retention-days: 30
 

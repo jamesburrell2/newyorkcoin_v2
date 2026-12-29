@@ -1,5 +1,10 @@
 # MacOS Deployment
 
+Releases are packed by `build-release.sh`, run on a Mac with Homebrew. It builds
+the app, bundles its libraries, signs it ad hoc (without an Apple developer
+account), creates the DMG, and checks that the app runs from it. The app needs
+the macOS version it was built on, or newer.
+
 The `macdeployqtplus` script should not be run manually. Instead, after building as usual:
 
 ```bash
