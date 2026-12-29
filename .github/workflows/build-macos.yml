@@ -2,7 +2,7 @@ name: macOS Build
 
 on:
   push:
-    branches: [ nyc-core-v2.0, claude/project-thread-stkf60 ]
+    branches: [ nyc-core-v2.0 ]
   workflow_dispatch:
     inputs:
       release_tag:
