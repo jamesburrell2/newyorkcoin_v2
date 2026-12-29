@@ -77,6 +77,31 @@ while IFS= read -r f; do
   chmod u+w "$f"
   install_name_tool -id "@rpath/$(basename "$f")" "$f" 2>/dev/null
 done < <(find "$APP/Contents/PlugIns" -name '*.dylib')
+# macdeployqt doesn't follow the relative references between Homebrew's libraries
+# (Boost and ICU use them), so add whatever those still need.
+FRAMEWORKS="$APP/Contents/Frameworks"
+added=1
+while [ "$added" = 1 ]; do
+  added=0
+  for f in "$FRAMEWORKS"/*.dylib; do
+    for ref in $(otool -L "$f" | awk 'NR>2 {print $1}' | grep -E "^(@|$BREW)" || true); do
+      name="$(basename "$ref")"
+      case "$ref" in *.framework/*) continue ;; esac
+      if [ ! -f "$FRAMEWORKS/$name" ]; then
+        echo "Adding $name for $(basename "$f")"
+        src="$BREW/lib/$name"
+        [ -f "$src" ] || src="$(find -L "$BREW/opt" -maxdepth 3 -path "*/lib/$name" 2>/dev/null | head -1)"
+        cp -L "$src" "$FRAMEWORKS/$name" && chmod u+w "$FRAMEWORKS/$name"
+        install_name_tool -id "@executable_path/../Frameworks/$name" "$FRAMEWORKS/$name" 2>/dev/null
+        added=1
+      fi
+      case "$ref" in
+        @executable_path/*) ;;
+        *) install_name_tool -change "$ref" "@executable_path/../Frameworks/$name" "$f" 2>/dev/null ;;
+      esac
+    done
+  done
+done
 # Changing library paths breaks signatures, and Apple silicon refuses to run
 # unsigned code.  "-" is an ad-hoc signature: no Apple developer account needed,
 # but macOS asks the user to approve the app the first time it is opened.
