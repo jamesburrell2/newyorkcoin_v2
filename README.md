@@ -72,8 +72,8 @@ itself a fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin).
    service ([`mesh-newyorkcoin`](mesh-newyorkcoin/README.md)) has a public
    endpoint at `https://rosetta.paywith.nyc`. Version 1.0 implements the standard
    Data and Construction endpoints, including balances at any block, coins, and
-   building, signing and sending payments. The public endpoint still runs the
-   earlier version, which reports zero balances, until it is switched to 1.0.
+   building, signing and sending payments. The public endpoint has run version
+   1.0 since December 29, 2026.
 
 #### In Progress
 
@@ -411,7 +411,7 @@ OP_RETURN  (or anywhere in scriptSig)
 | SHA256 / MD5 checksums for releases | ✅ Included in each release |
 | DNS seed servers | ⚠️ Offline — use `addnode` |
 | Checkpoints | 🔲 Planned |
-| Rosetta API | ✅ **Version 1.0 complete**, tested with Coinbase's `rosetta-cli`. `https://rosetta.paywith.nyc` still runs the earlier version until it is switched over |
+| Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc`, version 1.0, tested with Coinbase's `rosetta-cli` |
 | Atomic Swaps | 🧪 Experimental tool in `contrib/nycswap` |
 | NYC Ordinals | 🔲 Planned |
 | CSV and SegWit activation | 🔜 When 95% of blocks signal readiness |
