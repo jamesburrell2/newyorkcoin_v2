@@ -157,7 +157,7 @@ func (s *ConstructionAPIService) ConstructionPreprocess(
 // ConstructionMetadata implements /construction/metadata. It confirms with the
 // index that every coin exists, is unspent and is worth what the caller says.
 func (s *ConstructionAPIService) ConstructionMetadata(
-	_ context.Context, request *types.ConstructionMetadataRequest,
+	ctx context.Context, request *types.ConstructionMetadataRequest,
 ) (*types.ConstructionMetadataResponse, *types.Error) {
 	if s.config.Mode != configuration.Online {
 		return nil, ErrUnavailableOffline
@@ -170,9 +170,15 @@ func (s *ConstructionAPIService) ConstructionMetadata(
 	if tip.Height < 0 {
 		return nil, ErrNotReady
 	}
-	active := s.config.Params.SegwitActiveAt(tip.Height + 1)
-	if options.SegwitOutputs && !active {
-		return nil, ErrSegwitNotActive
+	active := false
+	if options.SegwitOutputs {
+		var err error
+		if active, err = s.node.SegwitActive(ctx); err != nil {
+			return nil, hidden(ErrNodeConnection, err)
+		}
+		if !active {
+			return nil, ErrSegwitNotActive
+		}
 	}
 	scripts := make([]string, len(options.Coins))
 	for i, want := range options.Coins {

@@ -143,3 +143,42 @@ func TestGetBlockUnknownHeightIsNotFound(t *testing.T) {
 	_, err := testClient(s.URL).GetBlock(context.Background(), &types.PartialBlockIdentifier{Index: &i})
 	require.True(t, errors.Is(err, ErrBlockNotFound))
 }
+
+func TestSegwitActiveFollowsTheNode(t *testing.T) {
+	for name, c := range map[string]struct {
+		params *Params
+		forks  string
+		want   bool
+	}{
+		"mainnet, waiting for miners": {MainnetParams, `{"csv_segwit":{"type":"bip8","bip8":{"status":"defined"},"active":false}}`, false},
+		"mainnet, locked in":          {MainnetParams, `{"csv_segwit":{"type":"bip8","bip8":{"status":"locked_in"},"active":false}}`, false},
+		"mainnet, active":             {MainnetParams, `{"csv_segwit":{"type":"bip8","bip8":{"status":"active"},"active":true}}`, true},
+		"mainnet, v2.1.1 node":        {MainnetParams, `{"segwit":{"type":"buried","active":true,"height":13500000}}`, false},
+		"mainnet, nothing reported":   {MainnetParams, `{}`, false},
+		"testnet":                     {TestnetParams, `{"taproot":{"type":"bip8","active":true}}`, false},
+		"regtest":                     {RegtestParams, `{"segwit":{"type":"buried","active":true,"height":0}}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"result":{"chain":"x","softforks":`+c.forks+`},"error":null}`)
+			}))
+			defer s.Close()
+			client := testClient(s.URL)
+			client.params = c.params
+			got, err := client.SegwitActive(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, c.want, got)
+		})
+	}
+}
+
+func TestSegwitActiveReportsNodeFailure(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"result":null,"error":{"code":-28,"message":"Loading block index..."}}`)
+	}))
+	defer s.Close()
+	active, err := testClient(s.URL).SegwitActive(context.Background())
+	require.Error(t, err)
+	require.False(t, active)
+}

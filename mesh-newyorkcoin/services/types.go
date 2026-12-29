@@ -26,6 +26,7 @@ const (
 
 // Node is the part of the NYC node the API needs.
 type Node interface {
+	SegwitActive(context.Context) (bool, error)
 	GetPeers(context.Context) ([]*types.Peer, error)
 	GetBlock(context.Context, *types.PartialBlockIdentifier) (*nyc.Block, error)
 	GetRawMempool(context.Context) ([]string, error)
