@@ -4,6 +4,13 @@ on:
   push:
     branches: [ nyc-core-v2.0, claude/project-thread-stkf60 ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the files to this existing release (e.g. v2.1.2); leave empty to only build'
+  workflow_call:
+    inputs:
+      ref: { type: string, required: true }
+      name: { type: string, required: true }
 
 jobs:
   build-macos:
@@ -16,13 +23,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
+      # newyorkcoin-v2.1.2-macos-arm64.dmg in a release, newyorkcoin-macos-arm64.dmg otherwise
+      DMG: newyorkcoin-${{ inputs.name || (inputs.release_tag && format('{0}-', inputs.release_tag)) }}macos-${{ matrix.arch }}.dmg
+      FORCE_GIT_TAG: ${{ inputs.ref }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      MAKE_KEEP_GOING: "1"
-      KEEP_SYMBOLS: "1"
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install dependencies
         run: brew install automake libtool pkg-config boost openssl@3 qrencode libevent fmt ${{ matrix.qt }}
@@ -37,10 +47,37 @@ jobs:
           echo "QT_DIR=/tmp/qt/5.15.2/clang_64" >> "$GITHUB_ENV"
 
       - name: Build, pack and test the app
-        run: contrib/macdeploy/build-release.sh newyorkcoin-macos-${{ matrix.arch }}.dmg
+        run: contrib/macdeploy/build-release.sh "$DMG"
 
       - uses: actions/upload-artifact@v4
         with:
           name: NewYorkCoin-Core-macOS-${{ matrix.arch }}
-          path: newyorkcoin-macos-${{ matrix.arch }}.dmg
+          path: ${{ env.DMG }}
           retention-days: 30
+
+  # Add the files to a release that was published without them.
+  attach:
+    needs: build-macos
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Update the checksums and upload
+        run: |
+          cd files
+          gh release download "$TAG" -p SHA256SUMS.txt -p MD5SUMS.txt -D ../sums
+          for f in *.dmg; do sed -i "/  $f\$/d" ../sums/*.txt; done
+          sha256sum *.dmg >> ../sums/SHA256SUMS.txt
+          md5sum *.dmg >> ../sums/MD5SUMS.txt
+          cat ../sums/*.txt
+          gh release upload "$TAG" --clobber *.dmg ../sums/*.txt

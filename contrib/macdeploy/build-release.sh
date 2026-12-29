@@ -65,11 +65,11 @@ export PKG_CONFIG_PATH="$QT/lib/pkgconfig:$(brew --prefix libevent)/lib/pkgconfi
 endstep
 
 step "Build"
-make -j"$JOBS" ${MAKE_KEEP_GOING:+-k}
+make -j"$JOBS"
 endstep
 
 step "Pack $APP"
-rm -rf "$APP" && make appbundle ${KEEP_SYMBOLS:+STRIP=true INSTALL_STRIP_PROGRAM="$PWD/build-aux/install-sh -c"}
+rm -rf "$APP" && make appbundle
 PLIST="$APP/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string "$MACOS_MIN" "$PLIST"
 "$QT/bin/macdeployqt" "$APP" -verbose=1
@@ -138,53 +138,24 @@ if [ -n "${CI:-}" ]; then
   for d in "$BREW/opt" "$BREW/Cellar" ${QT_DIR:+"$QT_DIR"}; do sudo mv "$d" "$d.off"; moved+=("$d"); done
 fi
 rpc() { curl -s --user t:t --data "$1" http://127.0.0.1:27099/; }
-# Open the app, create a wallet, and quit.  Arguments: a debugger to run it in, if any.
-session() {
-  rm -rf "$DATA" && mkdir "$DATA"
-  "$@" "$MNT/$APP/Contents/MacOS/NewYorkCoin-Qt" -regtest -datadir="$DATA" -choosedatadir=0 \
-    -server -rpcuser=t -rpcpassword=t -rpcport=27099 >/tmp/qt.log 2>&1 &
-  local pid=$!
-  for _ in $(seq 60); do
-    rpc '{"method":"getnetworkinfo"}' | grep -o '"subversion":"[^"]*"' && break
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 1
-  done
-  sleep 5 # let the window finish opening
-  rpc '{"method":"createwallet","params":["test"]}' &&
-    rpc '{"method":"getnewaddress","params":["","legacy"]}' | grep -q '"error":null' &&
-    rpc '{"method":"stop"}'
-  wait "$pid"
-}
-if ! session; then
+status=0
+"$MNT/$APP/Contents/MacOS/NewYorkCoin-Qt" -regtest -datadir="$DATA" -choosedatadir=0 \
+  -server -rpcuser=t -rpcpassword=t -rpcport=27099 >/tmp/qt.log 2>&1 &
+pid=$!
+for _ in $(seq 60); do
+  rpc '{"method":"getnetworkinfo"}' | grep -o '"subversion":"[^"]*"' && break
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 1
+done
+sleep 5 # let the window finish opening
+rpc '{"method":"createwallet","params":["test"]}' &&
+  rpc '{"method":"getnewaddress","params":["","legacy"]}' | grep '"error":null' &&
+  rpc '{"method":"stop"}' || status=1
+[ "$status" = 0 ] || kill "$pid" 2>/dev/null || true
+wait "$pid" || status=$?
+if [ "$status" != 0 ]; then
   cat /tmp/qt.log; tail -20 "$DATA/regtest/debug.log" || true
-  cat > /tmp/bt.c <<'EOF'
-#include <execinfo.h>
-#include <pthread.h>
-#include <signal.h>
-#include <stdio.h>
-#include <unistd.h>
-static void handler(int sig, siginfo_t* info, void* ctx) {
-  void* frames[80]; char name[64] = "";
-  pthread_getname_np(pthread_self(), name, sizeof(name));
-  dprintf(2, "CRASH signal %d address %p thread '%s' main %d\n", sig, info->si_addr, name, pthread_main_np());
-  backtrace_symbols_fd(frames, backtrace(frames, 80), 2);
-  _exit(99);
-}
-__attribute__((constructor)) static void init(void) {
-  static char stack[262144];
-  stack_t ss = {.ss_sp = stack, .ss_size = sizeof(stack)};
-  sigaltstack(&ss, 0);
-  struct sigaction sa = {.sa_sigaction = handler, .sa_flags = SA_SIGINFO | SA_ONSTACK};
-  sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGABRT, &sa, 0);
-}
-EOF
-  clang -dynamiclib -o /tmp/bt.dylib /tmp/bt.c
-  for n in 1 2 3 4; do
-    echo "Trying again with a crash printer, $n:"
-    session env DYLD_INSERT_LIBRARIES=/tmp/bt.dylib && echo "closed cleanly" || echo "exit status $?"
-    grep -A80 "^CRASH" /tmp/qt.log | c++filt || true
-  done
-  sleep 20; ls -la ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports || true
+  echo "The app did not run or close cleanly (status $status)"
   exit 1
 fi
 endstep
