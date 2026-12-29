@@ -13,7 +13,8 @@ set -euo pipefail
 OUT="$1"
 APP=NewYorkCoin-Qt.app
 BREW="$(brew --prefix)"
-QT="$(brew --prefix qt@5)"
+# Homebrew has no ready-made Qt 5 for Intel Macs; set QT_DIR to use another copy.
+QT="${QT_DIR:-$(brew --prefix qt@5)}"
 JOBS="$(sysctl -n hw.logicalcpu)"
 BDB_PREFIX=/tmp/bdb4
 # Homebrew's libraries only run on the macOS version they were built for, or newer.
@@ -55,12 +56,12 @@ if ! ls "$BOOST_LIB"/libboost_system* >/dev/null 2>&1; then
 fi
 export PKG_CONFIG_PATH="$QT/lib/pkgconfig:$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig"
 ./configure \
-  --disable-tests --disable-bench --with-gui=qt5 \
+  --disable-tests --disable-bench --with-gui=qt5 --with-qt-bindir="$QT/bin" \
   --with-boost="$(brew --prefix boost)" --with-boost-libdir="$BOOST_LIB" \
   --without-miniupnpc --without-natpmp \
   CXXFLAGS="-O2" \
   CPPFLAGS="-I$(brew --prefix openssl@3)/include -I$BDB_PREFIX/include -I$BREW/include" \
-  LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$BDB_PREFIX/lib -L$BREW/lib"
+  LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$BDB_PREFIX/lib -L$BREW/lib${QT_DIR:+ -Wl,-rpath,$QT_DIR/lib}"
 endstep
 
 step "Build"
@@ -134,7 +135,7 @@ restore() {
 }
 trap restore EXIT
 if [ -n "${CI:-}" ]; then
-  for d in "$BREW/opt" "$BREW/Cellar"; do sudo mv "$d" "$d.off"; moved+=("$d"); done
+  for d in "$BREW/opt" "$BREW/Cellar" ${QT_DIR:+"$QT_DIR"}; do sudo mv "$d" "$d.off"; moved+=("$d"); done
 fi
 rpc() { curl -s --user t:t --data "$1" http://127.0.0.1:27099/; }
 # Open the app, create a wallet, and quit.  Arguments: a debugger to run it in, if any.
