@@ -144,6 +144,18 @@ rosetta-cli check:data --configuration-file rosetta-cli-conf/mainnet/config.json
 that network under `prefunded_accounts`. Never put a key that holds real NYC in
 a configuration file.
 
+### Results on the real chain, December 29, 2026
+
+- **Totals:** the index matched the node's `gettxoutsetinfo` coin count and total.
+- **`check:data`:** passed on eight sections, with 0 failed balance checks out of
+  about 438,000. The sections were blocks 0 to 20,000, then 4,000 blocks from each
+  of 500,000, 2,000,000, 4,000,000, 7,000,000, 10,000,000 and 12,500,000, and the
+  newest 3,000. In the first section the tool skipped 166,298 checks because its
+  queue was full.
+- **Not run:** one pass over all 13.3 million blocks. It would take about a day.
+- **Resources:** building the index took about 100 minutes, 3.3 GB of disk and at
+  most 1.2 GB of memory.
+
 ## Environment Variables
 
 | Variable          | Default              | Description |

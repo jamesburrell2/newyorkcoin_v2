@@ -68,10 +68,11 @@ itself a fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin).
 
 8. **Rosetta API** — the
    [Coinbase Rosetta](https://docs.cloud.coinbase.com/rosetta/docs/welcome)
-   service ([`mesh-newyorkcoin`](mesh-newyorkcoin/README.md)) is **deployed** at
-   `https://rosetta.paywith.nyc`. Version 1.0 implements the standard Data and
-   Construction endpoints, including balances at any block, coins, and building,
-   signing and sending payments.
+   service ([`mesh-newyorkcoin`](mesh-newyorkcoin/README.md)) has a public
+   endpoint at `https://rosetta.paywith.nyc`. Version 1.0 implements the standard
+   Data and Construction endpoints, including balances at any block, coins, and
+   building, signing and sending payments. The public endpoint still runs the
+   earlier version, which reports zero balances, until it is switched to 1.0.
 
 #### In Progress
 
@@ -252,7 +253,9 @@ based on Coinbase's own Bitcoin implementation and reads from a running `nycd`.
 - **Safer operation.** The node login is never logged, the service needs no root
   access, and internal errors are not shown to callers.
 - **Tests.** Unit tests cover every package. Coinbase's `rosetta-cli` checks for
-  data and for payments are set up in `mesh-newyorkcoin/rosetta-cli-conf`.
+  data and for payments are set up in `mesh-newyorkcoin/rosetta-cli-conf`. Both
+  pass on a private network, and the data check passes on eight sections of the
+  real chain ([details](mesh-newyorkcoin/README.md#verify-with-rosetta-cli)).
 
 ### Public endpoint
 
@@ -374,7 +377,7 @@ OP_RETURN  (or anywhere in scriptSig)
 | SHA256 / MD5 checksums for releases | ✅ Included in each release |
 | DNS seed servers | ⚠️ Offline — use `addnode` |
 | Checkpoints | 🔲 Planned |
-| Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc`, version 1.0, passes Coinbase's `rosetta-cli` checks |
+| Rosetta API | ✅ **Version 1.0 complete**, tested with Coinbase's `rosetta-cli`. `https://rosetta.paywith.nyc` still runs the earlier version until it is switched over |
 | Atomic Swaps | 🧪 Experimental tool in `contrib/nycswap` |
 | NYC Ordinals | 🔲 Planned |
 | SegWit activation | 🔜 Scheduled — block **13,500,000** (~late Feb 2027) |
