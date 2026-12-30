@@ -343,8 +343,8 @@ jobs:
       - name: Compute SHA256 and MD5 hashes
         run: |
           cd release-files
-          sha256sum * > SHA256SUMS.txt
-          md5sum    * > MD5SUMS.txt
+          sha256sum newyorkcoin-* > SHA256SUMS.txt
+          md5sum    newyorkcoin-* > MD5SUMS.txt
           echo ""
           echo "=== SHA256SUMS ==="
           cat SHA256SUMS.txt
