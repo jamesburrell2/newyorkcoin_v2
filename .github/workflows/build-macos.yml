@@ -4,66 +4,67 @@ on:
   push:
     branches: [ nyc-core-v2.0 ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the files to this existing release (e.g. v2.1.2); leave empty to only build'
+  workflow_call:
+    inputs:
+      ref: { type: string, required: true }
+      name: { type: string, required: true }
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    # Apple silicon only: Homebrew no longer has ready-made libraries for Intel Macs,
+    # and compiling them here takes about 80 minutes.
+    runs-on: macos-15
     timeout-minutes: 120
     env:
+      # newyorkcoin-v2.1.2-macos-arm64.dmg in a release, newyorkcoin-macos-arm64.dmg otherwise
+      DMG: newyorkcoin-${{ inputs.name || (inputs.release_tag && format('{0}-', inputs.release_tag)) }}macos-arm64.dmg
+      FORCE_GIT_TAG: ${{ inputs.ref }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install dependencies
-        run: |
-          brew install automake libtool pkg-config boost openssl@3 miniupnpc qt@5 qrencode libnatpmp libevent
+        run: brew install automake libtool pkg-config boost openssl@3 qrencode libevent fmt qt@5
 
-      - name: Build BDB 4.8 from source
-        run: |
-          # berkeley-db@4 was disabled in Homebrew on 2025-08-24; build from source.
-          BDB_PREFIX="/tmp/bdb4"
-          curl -fsSL https://download.oracle.com/berkeley-db/db-4.8.30.NC.tar.gz | tar xz
-          cd db-4.8.30.NC/build_unix
-          ../dist/configure \
-            --enable-cxx --disable-shared --with-pic \
-            --prefix="$BDB_PREFIX" \
-            CC=clang CXX=clang++
-          make -j$(sysctl -n hw.logicalcpu)
-          make install
-          echo "BDB_PREFIX=$BDB_PREFIX" >> "$GITHUB_ENV"
+      - name: Build, pack and test the app
+        run: contrib/macdeploy/build-release.sh "$DMG"
 
-      - name: Configure
-        run: |
-          # Use glibtoolize (brew libtool) explicitly so autoreconf finds ltmain.sh
-          export LIBTOOLIZE="$(brew --prefix libtool)/bin/glibtoolize"
-          autoreconf -fi
-          export PKG_CONFIG_PATH="$(brew --prefix qt@5)/lib/pkgconfig:$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix miniupnpc)/lib/pkgconfig"
-          # Pass CPPFLAGS and LDFLAGS as configure args so AC_CHECK_LIB picks them up
-          ./configure \
-            --disable-tests \
-            --disable-bench \
-            --with-gui=qt5 \
-            --with-boost=$(brew --prefix boost) \
-            --with-boost-libdir=$(brew --prefix boost)/lib \
-            --with-incompatible-bdb \
-            CXXFLAGS="-O2" \
-            CPPFLAGS="-I$(brew --prefix openssl@3)/include -I$BDB_PREFIX/include -I$(brew --prefix boost)/include -I$(brew --prefix miniupnpc)/include" \
-            LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$BDB_PREFIX/lib -L$(brew --prefix boost)/lib"
-
-      - name: Build
-        run: make -j$(sysctl -n hw.logicalcpu)
-
-      - name: Collect artifacts
-        run: |
-          mkdir -p release-macos
-          cp src/qt/nyc-qt release-macos/ 2>/dev/null || true
-          cp src/nycd src/nyc-cli src/nyc-tx src/nyc-wallet release-macos/ 2>/dev/null || true
-
-      - name: Upload macOS binaries
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: NewYorkCoin-Core-macOS
-          path: release-macos/
+          name: NewYorkCoin-Core-macOS-arm64
+          path: ${{ env.DMG }}
           retention-days: 30
+
+  # Add the files to a release that was published without them.
+  attach:
+    needs: build-macos
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Update the checksums and upload
+        run: |
+          cd files
+          gh release download "$TAG" -p SHA256SUMS.txt -p MD5SUMS.txt -D ../sums
+          for f in *.dmg; do sed -i "/  $f\$/d" ../sums/*.txt; done
+          sha256sum *.dmg >> ../sums/SHA256SUMS.txt
+          md5sum *.dmg >> ../sums/MD5SUMS.txt
+          cat ../sums/*.txt
+          gh release upload "$TAG" --clobber *.dmg ../sums/*.txt

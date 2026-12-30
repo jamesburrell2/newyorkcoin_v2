@@ -295,119 +295,13 @@ jobs:
           name: windows-qt
           path: ${{ steps.pkg.outputs.installer }}
 
-  # ── 4. macOS Qt (native runner, produces DMG via make deploy) ──────────────
+  # ── 4. macOS Qt (Apple silicon DMG) ─────────────────────────────────────────
+  # The release is still published if this fails.
   macos-qt:
-    runs-on: macos-latest
-    continue-on-error: true          # macOS is best-effort; doesn't block release
-    timeout-minutes: 120
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-    steps:
-      - name: Resolve tag
-        id: tag
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.tag.outputs.tag }}
-
-      - name: Install dependencies
-        run: |
-          brew install automake libtool pkg-config boost openssl@3 \
-            miniupnpc qt@5 qrencode libnatpmp libevent fmt
-
-      - name: Build BDB 4.8 from source
-        run: |
-          # berkeley-db@4 was disabled in Homebrew on 2025-08-24; build from source.
-          BDB_PREFIX="/tmp/bdb4"
-          curl -fsSL https://download.oracle.com/berkeley-db/db-4.8.30.NC.tar.gz | tar xz
-          # BDB 4.8 (2010) defines an `atomic_init` macro and a static
-          # `__atomic_compare_exchange` that collide with modern libc++/clang
-          # builtins (Xcode 16), breaking the C++ build with "expected ';' after
-          # top level declarator" inside <atomic>. Rename BDB's internal symbols
-          # (definition + all call sites) before configuring, matching Bitcoin
-          # Core's BDB clang patch.
-          # BDB 4.8's tarball puts its source dirs (dbinc/, mp/, txn/, ...)
-          # directly under db-4.8.30.NC/ — there is no src/ subdirectory.
-          ATOMIC_FILES=$(grep -rl 'atomic_init' db-4.8.30.NC)
-          [ -n "$ATOMIC_FILES" ] && perl -0pi -e 's/\batomic_init\b/atomic_init_db/g' $ATOMIC_FILES
-          CMPX_FILES=$(grep -rl '__atomic_compare_exchange' db-4.8.30.NC)
-          [ -n "$CMPX_FILES" ] && perl -0pi -e 's/\b__atomic_compare_exchange\b/__atomic_compare_exchange_db/g' $CMPX_FILES
-          cd db-4.8.30.NC/build_unix
-          ../dist/configure \
-            --enable-cxx --disable-shared --with-pic \
-            --prefix="$BDB_PREFIX" \
-            --with-mutex=POSIX/pthreads/library \
-            CC=clang CXX=clang++
-          make -j$(sysctl -n hw.logicalcpu)
-          make install
-          echo "BDB_PREFIX=$BDB_PREFIX" >> "$GITHUB_ENV"
-
-      - name: Configure
-        run: |
-          export LIBTOOLIZE="$(brew --prefix libtool)/bin/glibtoolize"
-          autoreconf -fi
-
-          # Boost::system became header-only in Boost 1.69; Homebrew 1.90+ no longer
-          # ships libboost_system.dylib.  The ax_boost_system.m4 macro finds the lib
-          # by globbing BOOSTLIBDIR/libboost_system* and fails when nothing matches.
-          # Create an empty stub archive so the AC_CHECK_LIB probe links successfully.
-          BOOST_LIB="$(brew --prefix boost)/lib"
-          if [ ! -f "$BOOST_LIB/libboost_system.a" ] && \
-             [ ! -f "$BOOST_LIB/libboost_system.dylib" ]; then
-            echo 'void boost_system_stub(void){}' | \
-              clang -x c - -c -o /tmp/boost_system_stub.o
-            ar rcs "$BOOST_LIB/libboost_system.a" /tmp/boost_system_stub.o
-          fi
-
-          export PKG_CONFIG_PATH="$(brew --prefix qt@5)/lib/pkgconfig:$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix miniupnpc)/lib/pkgconfig"
-          ./configure \
-            --disable-tests --disable-bench \
-            --with-gui=qt5 \
-            --with-boost="$(brew --prefix boost)" \
-            --with-boost-libdir="$(brew --prefix boost)/lib" \
-            --with-incompatible-bdb \
-            --without-miniupnpc \
-            --without-natpmp \
-            CXXFLAGS="-O2" \
-            CPPFLAGS="-I$(brew --prefix openssl@3)/include -I$BDB_PREFIX/include -I$(brew --prefix boost)/include -I$(brew --prefix miniupnpc)/include -I$(brew --prefix fmt)/include -I$(brew --prefix libevent)/include -I$(brew --prefix qrencode)/include -I$(brew --prefix libnatpmp)/include" \
-            LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$BDB_PREFIX/lib -L$(brew --prefix boost)/lib -L$(brew --prefix libevent)/lib -L$(brew --prefix fmt)/lib -L$(brew --prefix miniupnpc)/lib -L$(brew --prefix qrencode)/lib -L$(brew --prefix libnatpmp)/lib"
-
-      - name: Build
-        run: FORCE_GIT_TAG="${{ steps.tag.outputs.tag }}" make -j$(sysctl -n hw.logicalcpu)
-
-      - name: Create DMG
-        run: make deploy || echo "make deploy failed; will package binaries directly"
-
-      - name: Package
-        id: pkg
-        run: |
-          TAG=${{ steps.tag.outputs.tag }}
-          NAME="newyorkcoin-${TAG}-macos"
-          # Prefer the DMG produced by make deploy
-          DMG=$(find . -maxdepth 4 -name "*.dmg" | head -1)
-          if [ -n "$DMG" ]; then
-            cp "$DMG" "${NAME}.dmg"
-            echo "artifact=${NAME}.dmg" >> "$GITHUB_OUTPUT"
-          else
-            mkdir -p "$NAME"
-            [ -f src/qt/nyc-qt ] && cp src/qt/nyc-qt "$NAME/" || true
-            cp src/nycd src/nyc-cli src/nyc-tx "$NAME/" 2>/dev/null || true
-            [ -f src/nyc-wallet ] && cp src/nyc-wallet "$NAME/" || true
-            tar -czf "${NAME}.tar.gz" "$NAME/"
-            echo "artifact=${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-qt
-          path: ${{ steps.pkg.outputs.artifact }}
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      ref: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+      name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}-
 
   # ── 5. Publish: compute hashes and attach all artifacts to the release ──────
   publish-release:
