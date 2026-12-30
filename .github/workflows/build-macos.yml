@@ -63,7 +63,7 @@ jobs:
         run: |
           cd files
           gh release download "$TAG" -p SHA256SUMS.txt -p MD5SUMS.txt -D ../sums
-          for f in *.dmg; do sed -i "/  $f\$/d" ../sums/*.txt; done
+          for f in *.dmg SHA256SUMS.txt; do sed -i "/  $f\$/d" ../sums/*.txt; done
           sha256sum *.dmg >> ../sums/SHA256SUMS.txt
           md5sum *.dmg >> ../sums/MD5SUMS.txt
           cat ../sums/*.txt
