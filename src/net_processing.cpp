@@ -187,9 +187,6 @@ namespace {
     /** Number of nodes with fSyncStarted. */
     int nSyncStarted GUARDED_BY(cs_main) = 0;
 
-    /** Number of nodes with m_headers_from_inv. */
-    int g_headers_from_inv GUARDED_BY(cs_main) = 0;
-
     /**
      * Sources of received blocks, saved to be able punish them when processing
      * happens afterwards.
@@ -744,6 +741,24 @@ static bool MaybeSendGetHeaders(CConnman& connman, CNode& node, const CBlockLoca
     return true;
 }
 
+/** Whether to start fetching headers from a peer because it announced a block, although we fetch them
+ *  from another one already. Peers that don't answer lose their place to the next one. */
+static bool CanAddHeadersPeer(const CNodeState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    if (!state.fPreferredDownload && nPreferredDownload > 0) return false;
+    int active = 0;
+    for (auto& entry : mapNodeState) {
+        CNodeState& other = entry.second;
+        if (!other.m_headers_from_inv) continue;
+        if (other.m_last_getheaders != 0 && GetTime() - other.m_last_getheaders > HEADERS_RESPONSE_TIME) {
+            other.m_headers_from_inv = false;
+        } else {
+            ++active;
+        }
+    }
+    return active < MAX_EXTRA_HEADERS_SYNC_PEERS;
+}
+
 /** Update pindexLastCommonBlock and add not-in-flight missing successors to vBlocks, until it has
  *  at most count entries. */
 static void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vector<const CBlockIndex*>& vBlocks, NodeId& nodeStaller, const Consensus::Params& consensusParams) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
@@ -932,8 +947,6 @@ void PeerManager::FinalizeNode(const CNode& node, bool& fUpdateConnectionTime) {
 
     if (state->fSyncStarted)
         nSyncStarted--;
-    if (state->m_headers_from_inv)
-        g_headers_from_inv--;
 
     if (misbehavior == 0 && state->fCurrentlyConnected && !node.IsBlockOnlyConn()) {
         // Note: we avoid changing visible addrman state for block-relay-only peers
@@ -2220,9 +2233,7 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
             // TODO: optimize: if pindexLast is an ancestor of ::ChainActive().Tip or pindexBestHeader, continue
             // from there instead.
             LogPrint(BCLog::NET, "more getheaders (%d) to end to peer=%d (startheight:%d)\n", pindexLast->nHeight, pfrom.GetId(), pfrom.nStartingHeight);
-            // If we know more headers of the same chain by now, continue from there.
-            const CBlockIndex* pindexFrom = pindexBestHeader && pindexBestHeader->GetAncestor(pindexLast->nHeight) == pindexLast ? pindexBestHeader : pindexLast;
-            MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexFrom), uint256());
+            MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexLast), uint256());
         }
 
         bool fCanDirectFetch = CanDirectFetch(m_chainparams.GetConsensus());
@@ -3118,14 +3129,11 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
             // While we're far behind, one peer is enough to fetch headers from. Add a few more, in case
             // it is slow, but not every peer that announces a block.
             CNodeState& state = *State(pfrom.GetId());
-            const bool add_peer = !state.fSyncStarted && !state.m_headers_from_inv && g_headers_from_inv < MAX_EXTRA_HEADERS_SYNC_PEERS;
+            const bool add_peer = !state.fSyncStarted && !state.m_headers_from_inv && CanAddHeadersPeer(state);
             if ((state.fSyncStarted || state.m_headers_from_inv || add_peer) &&
-                MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexBestHeader), *best_block)) {
+                MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexBestHeader), uint256())) {
                 LogPrint(BCLog::NET, "getheaders (%d) %s to peer=%d\n", pindexBestHeader->nHeight, best_block->ToString(), pfrom.GetId());
-                if (add_peer) {
-                    state.m_headers_from_inv = true;
-                    g_headers_from_inv++;
-                }
+                if (add_peer) state.m_headers_from_inv = true;
             }
         }
 
@@ -3918,7 +3926,10 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
             // Take this as the answer to our last getheaders. During initial sync, new blocks announced
             // with headers don't connect yet, and aren't an answer.
             if (nCount == 0 || !::ChainstateActive().IsInitialBlockDownload() || LookupBlockIndex(headers[0].hashPrevBlock)) {
-                State(pfrom.GetId())->m_last_getheaders = 0;
+                CNodeState& state = *State(pfrom.GetId());
+                state.m_last_getheaders = 0;
+                // A short answer without anything new: let another peer have this one's place.
+                if (nCount == 0 || (nCount < MAX_HEADERS_RESULTS && LookupBlockIndex(headers.back().GetHash()))) state.m_headers_from_inv = false;
             }
         }
 
