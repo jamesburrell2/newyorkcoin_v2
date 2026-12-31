@@ -96,6 +96,9 @@ struct Params {
     bool fPowNoRetargeting;
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
+    /** First block whose difficulty follows GetNextWorkRequired(). Older blocks were mined
+     *  under a different rule and are secured by the checkpoints instead. */
+    int nDigiShieldHeight{0};
     int64_t DifficultyAdjustmentInterval() const { return nPowTargetTimespan / nPowTargetSpacing; }
     /** The best chain should have at least this much work */
     uint256 nMinimumChainWork;

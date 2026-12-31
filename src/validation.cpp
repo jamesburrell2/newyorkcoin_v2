@@ -3733,11 +3733,18 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
 
     // Check proof of work
     const Consensus::Params& consensusParams = params.GetConsensus();
-    if (block.nBits != GetNextWorkRequired(pindexPrev, &block, consensusParams))
+    if (nHeight >= consensusParams.nDigiShieldHeight && block.nBits != GetNextWorkRequired(pindexPrev, &block, consensusParams))
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
 
     // Check against checkpoints
     if (fCheckpointsEnabled) {
+        const MapCheckpoints& checkpoints = params.Checkpoints().mapCheckpoints;
+        const auto checkpoint = checkpoints.find(nHeight);
+        if (checkpoint != checkpoints.end() && block.GetHash() != checkpoint->second) {
+            LogPrintf("ERROR: %s: block %s does not match the checkpoint at height %d\n", __func__, block.GetHash().ToString(), nHeight);
+            return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, "checkpoint-mismatch");
+        }
+
         // Don't accept any forks from the main chain prior to last checkpoint.
         // GetLastCheckpoint finds the last checkpoint in MapCheckpoints that's in our
         // BlockIndex().

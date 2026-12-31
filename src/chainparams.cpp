@@ -146,6 +146,9 @@ public:
         // nPowTargetTimespan = 60 s (target time for 2 blocks at 30 s each).
         // nPowTargetSpacing  = 30 s per block.
         // Matches NewYorkCoinNYC/newyorkcoin v1.14.3 digishieldConsensus params.
+        // Blocks before 4,800,000 used the Kimoto Gravity Well.  They are not checked
+        // against DigiShield; the checkpoints fix that part of the chain.
+        consensus.nDigiShieldHeight   = 4800000;
         consensus.nPowTargetTimespan  = 60; // 2-block window at 30 s/block
         consensus.nPowTargetSpacing   = 30; // 30-second block target
 
