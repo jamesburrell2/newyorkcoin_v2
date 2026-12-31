@@ -1,0 +1,40 @@
+name: Block download speed (temporary)
+on:
+  push:
+    branches: [ claude/project-thread-stkf60 ]
+    paths: [ '.github/workflows/tmp-speed.yml' ]
+permissions: { contents: read, statuses: write }
+jobs:
+  speed:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: a16, transit: 16, window: 1024 }
+          - { name: b128, transit: 128, window: 8192 }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          # Stop at 200,000 headers, so that only the block download is measured
+          sed -i 's/MAX_BLOCKS_IN_TRANSIT_PER_PEER = 16;/MAX_BLOCKS_IN_TRANSIT_PER_PEER = ${{ matrix.transit }};/; s/BLOCK_DOWNLOAD_WINDOW = 1024;/BLOCK_DOWNLOAD_WINDOW = ${{ matrix.window }};/; s/if (nCount == MAX_HEADERS_RESULTS) {/if (nCount == MAX_HEADERS_RESULTS \&\& pindexLast->nHeight < 200000) {/; s/pindexBestHeader->GetBlockTime() > GetAdjustedTime() - 24 \* 60 \* 60) {/pindexBestHeader->nHeight >= 200000) {/' src/net_processing.cpp
+          git diff --stat -- src/net_processing.cpp; git diff -- src/net_processing.cpp | grep '^[+]'
+          sudo apt-get update -q
+          sudo apt-get install -y build-essential libtool autotools-dev automake pkg-config bsdmainutils libboost-system-dev libboost-filesystem-dev libboost-thread-dev libdb5.3-dev libdb5.3++-dev libssl-dev libevent-dev libsqlite3-dev libfmt-dev python3 jq
+          autoreconf -fi
+          ./configure --disable-tests --disable-bench --with-gui=no --with-incompatible-bdb --without-miniupnpc --without-natpmp --disable-zmq CXXFLAGS="-O2" >/dev/null
+          make -j$(nproc) >/dev/null
+      - run: |
+          D=$HOME/nyc; mkdir -p $D; CLI="src/nyc-cli -datadir=$D"
+          src/nycd -datadir=$D -daemon -dbcache=2000 -maxconnections=24 -listen=0 -server -debug=net -addnode=24.52.248.184 -addnode=202.61.244.229 -addnode=157.161.128.63 -addnode=176.31.13.198 -addnode=37.59.20.42 -addnode=66.70.182.1 -addnode=85.19.25.38
+          $CLI -rpcwait setban 74.208.146.8 add 31536000
+          P=$(pgrep nycd); out=""
+          for i in $(seq 1 24); do
+            sleep 30
+            I=$($CLI getblockchaininfo); T=$(awk '{print ($14+$15)/100}' /proc/$P/stat)
+            L="$((i*30))s b $(jq .blocks <<<"$I") h $(jq .headers <<<"$I") cpu $T stall $(grep -c 'stalling block' $D/debug.log) | $($CLI getpeerinfo | jq -r '[.[]|"\(.id):\(.subver[1:22]) fl\(.inflight|length) sh\(.synced_headers) p\((.pingtime//0)*1000|floor) kb\(((.bytesrecv_per_msg.block//0)/1024)|floor)"]|join("; ")')"
+            echo "$L"; [ $((i%4)) = 0 ] && out="$out$L%0A"
+          done
+          echo "::notice title=${{ matrix.name }}::$out"
+          $CLI stop

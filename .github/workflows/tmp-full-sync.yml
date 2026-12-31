@@ -2,6 +2,7 @@ name: Full sync test (temporary)
 on:
   push:
     branches: [ claude/project-thread-stkf60 ]
+    paths: [ '.github/tmp/run-full-sync' ]
 concurrency: { group: tmp-full-sync, cancel-in-progress: true }
 permissions: { contents: read, statuses: write }
 env:
