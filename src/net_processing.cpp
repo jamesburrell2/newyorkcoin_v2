@@ -98,6 +98,10 @@ static const unsigned int BLOCK_STALLING_TIMEOUT = 2;
 /** Number of headers sent in one getheaders result. We rely on the assumption that if a peer sends
  *  less than this number, we reached its tip. Changing this value is a protocol upgrade. */
 static const unsigned int MAX_HEADERS_RESULTS = 2000;
+/** How long to wait for an answer to getheaders before asking the same peer again (in seconds) */
+static constexpr int64_t HEADERS_RESPONSE_TIME = 120;
+/** During initial sync, how many more peers to fetch headers from when they announce blocks */
+static const int MAX_EXTRA_HEADERS_SYNC_PEERS = 2;
 /** Maximum depth of blocks we're willing to serve as compact blocks to peers
  *  when requested. For older blocks, a regular BLOCK response will be sent. */
 static const int MAX_CMPCTBLOCK_DEPTH = 5;
@@ -182,6 +186,9 @@ void EraseOrphansFor(NodeId peer);
 namespace {
     /** Number of nodes with fSyncStarted. */
     int nSyncStarted GUARDED_BY(cs_main) = 0;
+
+    /** Number of nodes with m_headers_from_inv. */
+    int g_headers_from_inv GUARDED_BY(cs_main) = 0;
 
     /**
      * Sources of received blocks, saved to be able punish them when processing
@@ -318,6 +325,10 @@ struct CNodeState {
     bool fSyncStarted;
     //! When to potentially disconnect peer for stalling headers download
     int64_t nHeadersSyncTimeout;
+    //! When we last sent a getheaders message that hasn't been answered yet, or 0 (in seconds)
+    int64_t m_last_getheaders{0};
+    //! Whether a block announcement made us start fetching headers from this peer during initial sync
+    bool m_headers_from_inv{false};
     //! Since when we're stalling block download progress (in microseconds), or 0.
     int64_t nStallingSince;
     std::list<QueuedBlock> vBlocksInFlight;
@@ -720,6 +731,19 @@ static bool PeerHasHeader(CNodeState *state, const CBlockIndex *pindex) EXCLUSIV
     return false;
 }
 
+/** Send getheaders unless this peer still owes us an answer to an earlier one. Without that limit,
+ *  every announced block starts another series of requests for the same headers during initial sync,
+ *  and they add up until the sync hardly moves. Returns whether the message was sent. */
+static bool MaybeSendGetHeaders(CConnman& connman, CNode& node, const CBlockLocator& locator, const uint256& stop_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    CNodeState* state = State(node.GetId());
+    const int64_t now = GetTime();
+    if (state->m_last_getheaders != 0 && now - state->m_last_getheaders <= HEADERS_RESPONSE_TIME) return false;
+    connman.PushMessage(&node, CNetMsgMaker(node.GetCommonVersion()).Make(NetMsgType::GETHEADERS, locator, stop_hash));
+    state->m_last_getheaders = now;
+    return true;
+}
+
 /** Update pindexLastCommonBlock and add not-in-flight missing successors to vBlocks, until it has
  *  at most count entries. */
 static void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vector<const CBlockIndex*>& vBlocks, NodeId& nodeStaller, const Consensus::Params& consensusParams) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
@@ -908,6 +932,8 @@ void PeerManager::FinalizeNode(const CNode& node, bool& fUpdateConnectionTime) {
 
     if (state->fSyncStarted)
         nSyncStarted--;
+    if (state->m_headers_from_inv)
+        g_headers_from_inv--;
 
     if (misbehavior == 0 && state->fCurrentlyConnected && !node.IsBlockOnlyConn()) {
         // Note: we avoid changing visible addrman state for block-relay-only peers
@@ -2129,7 +2155,7 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
         //   nUnconnectingHeaders gets reset back to 0.
         if (!LookupBlockIndex(headers[0].hashPrevBlock) && nCount < MAX_BLOCKS_TO_ANNOUNCE) {
             nodestate->nUnconnectingHeaders++;
-            m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::GETHEADERS, ::ChainActive().GetLocator(pindexBestHeader), uint256()));
+            MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexBestHeader), uint256());
             LogPrint(BCLog::NET, "received header %s: missing prev block %s, sending getheaders (%d) to end (peer=%d, nUnconnectingHeaders=%d)\n",
                     headers[0].GetHash().ToString(),
                     headers[0].hashPrevBlock.ToString(),
@@ -2194,7 +2220,9 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
             // TODO: optimize: if pindexLast is an ancestor of ::ChainActive().Tip or pindexBestHeader, continue
             // from there instead.
             LogPrint(BCLog::NET, "more getheaders (%d) to end to peer=%d (startheight:%d)\n", pindexLast->nHeight, pfrom.GetId(), pfrom.nStartingHeight);
-            m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::GETHEADERS, ::ChainActive().GetLocator(pindexLast), uint256()));
+            // If we know more headers of the same chain by now, continue from there.
+            const CBlockIndex* pindexFrom = pindexBestHeader && pindexBestHeader->GetAncestor(pindexLast->nHeight) == pindexLast ? pindexBestHeader : pindexLast;
+            MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexFrom), uint256());
         }
 
         bool fCanDirectFetch = CanDirectFetch(m_chainparams.GetConsensus());
@@ -3087,8 +3115,18 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         }
 
         if (best_block != nullptr) {
-            m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::GETHEADERS, ::ChainActive().GetLocator(pindexBestHeader), *best_block));
-            LogPrint(BCLog::NET, "getheaders (%d) %s to peer=%d\n", pindexBestHeader->nHeight, best_block->ToString(), pfrom.GetId());
+            // While we're far behind, one peer is enough to fetch headers from. Add a few more, in case
+            // it is slow, but not every peer that announces a block.
+            CNodeState& state = *State(pfrom.GetId());
+            const bool add_peer = !state.fSyncStarted && !state.m_headers_from_inv && g_headers_from_inv < MAX_EXTRA_HEADERS_SYNC_PEERS;
+            if ((state.fSyncStarted || state.m_headers_from_inv || add_peer) &&
+                MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexBestHeader), *best_block)) {
+                LogPrint(BCLog::NET, "getheaders (%d) %s to peer=%d\n", pindexBestHeader->nHeight, best_block->ToString(), pfrom.GetId());
+                if (add_peer) {
+                    state.m_headers_from_inv = true;
+                    g_headers_from_inv++;
+                }
+            }
         }
 
         return;
@@ -3252,6 +3290,8 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         LOCK(cs_main);
         if (::ChainstateActive().IsInitialBlockDownload() && !pfrom.HasPermission(PF_DOWNLOAD)) {
             LogPrint(BCLog::NET, "Ignoring getheaders from peer=%d because node is in initial block download\n", pfrom.GetId());
+            // An empty answer tells the peer not to wait for us.
+            m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::HEADERS, std::vector<CBlock>()));
             return;
         }
 
@@ -3553,7 +3593,7 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         if (!LookupBlockIndex(cmpctblock.header.hashPrevBlock)) {
             // Doesn't connect (or is genesis), instead of DoSing in AcceptBlockHeader, request deeper headers
             if (!::ChainstateActive().IsInitialBlockDownload())
-                m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::GETHEADERS, ::ChainActive().GetLocator(pindexBestHeader), uint256()));
+                MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexBestHeader), uint256());
             return;
         }
 
@@ -3871,6 +3911,15 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 vRecv >> auxpow;
             }
             ReadCompactSize(vRecv); // ignore tx count; assume it is 0.
+        }
+
+        {
+            LOCK(cs_main);
+            // Take this as the answer to our last getheaders. During initial sync, new blocks announced
+            // with headers don't connect yet, and aren't an answer.
+            if (nCount == 0 || !::ChainstateActive().IsInitialBlockDownload() || LookupBlockIndex(headers[0].hashPrevBlock)) {
+                State(pfrom.GetId())->m_last_getheaders = 0;
+            }
         }
 
         return ProcessHeadersMessage(pfrom, headers, /*via_compact_block=*/false);
@@ -4324,9 +4373,8 @@ void PeerManager::ConsiderEviction(CNode& pto, int64_t time_in_seconds)
             } else {
                 assert(state.m_chain_sync.m_work_header);
                 LogPrint(BCLog::NET, "sending getheaders to outbound peer=%d to verify chain work (current best known block:%s, benchmark blockhash: %s)\n", pto.GetId(), state.pindexBestKnownBlock != nullptr ? state.pindexBestKnownBlock->GetBlockHash().ToString() : "<none>", state.m_chain_sync.m_work_header->GetBlockHash().ToString());
-                m_connman.PushMessage(&pto, msgMaker.Make(NetMsgType::GETHEADERS, ::ChainActive().GetLocator(state.m_chain_sync.m_work_header->pprev), uint256()));
+                MaybeSendGetHeaders(m_connman, pto, ::ChainActive().GetLocator(state.m_chain_sync.m_work_header->pprev), uint256());
                 state.m_chain_sync.m_sent_getheaders = true;
-                constexpr int64_t HEADERS_RESPONSE_TIME = 120; // 2 minutes
                 // Bump the timeout to allow a response, which could clear the timeout
                 // (if the response shows the peer has synced), reset the timeout (if
                 // the peer syncs to the required work but not to our tip), or result
@@ -4558,7 +4606,7 @@ bool PeerManager::SendMessages(CNode* pto)
                 if (pindexStart->pprev)
                     pindexStart = pindexStart->pprev;
                 LogPrint(BCLog::NET, "initial getheaders (%d) to peer=%d (startheight:%d)\n", pindexStart->nHeight, pto->GetId(), pto->nStartingHeight);
-                m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::GETHEADERS, ::ChainActive().GetLocator(pindexStart), uint256()));
+                MaybeSendGetHeaders(m_connman, *pto, ::ChainActive().GetLocator(pindexStart), uint256());
             }
         }
 
