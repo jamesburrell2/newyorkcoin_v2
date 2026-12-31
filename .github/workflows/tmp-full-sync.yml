@@ -1,0 +1,66 @@
+name: Full sync test (temporary)
+on:
+  push:
+    branches: [ claude/project-thread-stkf60 ]
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y build-essential libtool autotools-dev automake pkg-config bsdmainutils libboost-system-dev libboost-filesystem-dev libboost-thread-dev libdb5.3-dev libdb5.3++-dev libssl-dev libevent-dev libsqlite3-dev libfmt-dev python3
+          autoreconf -fi
+          ./configure --disable-tests --disable-bench --with-gui=no --with-incompatible-bdb --without-miniupnpc --without-natpmp --disable-zmq CXXFLAGS="-O2"
+          make -j$(nproc)
+          mkdir bin && cp src/nycd src/nyc-cli .github/tmp/sync.sh bin/
+      - uses: actions/upload-artifact@v4
+        with: { name: bin, path: bin, retention-days: 3 }
+  sync1:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 358
+    steps:
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo apt-get update -q; sudo apt-get install -y libboost-system-dev libboost-filesystem-dev libboost-thread-dev libdb5.3++ libevent-dev libsqlite3-0 libfmt-dev jq
+      - uses: actions/download-artifact@v4
+        with: { name: bin, path: bin }
+      - run: chmod +x bin/*; bash bin/sync.sh 320
+      - run: tar -C $HOME -cf state.tar nyc; ls -la state.tar
+      - uses: actions/upload-artifact@v4
+        with: { name: state1, path: state.tar, retention-days: 3, compression-level: 1 }
+  sync2:
+    needs: sync1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 358
+    steps:
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo apt-get update -q; sudo apt-get install -y libboost-system-dev libboost-filesystem-dev libboost-thread-dev libdb5.3++ libevent-dev libsqlite3-0 libfmt-dev jq
+      - uses: actions/download-artifact@v4
+        with: { name: bin, path: bin }
+      - uses: actions/download-artifact@v4
+        with: { name: state1 }
+      - run: tar -C $HOME -xf state.tar; rm state.tar
+      - run: chmod +x bin/*; bash bin/sync.sh 320
+      - run: tar -C $HOME -cf state.tar nyc; ls -la state.tar
+      - uses: actions/upload-artifact@v4
+        with: { name: state2, path: state.tar, retention-days: 3, compression-level: 1 }
+  sync3:
+    needs: sync2
+    runs-on: ubuntu-22.04
+    timeout-minutes: 358
+    steps:
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo apt-get update -q; sudo apt-get install -y libboost-system-dev libboost-filesystem-dev libboost-thread-dev libdb5.3++ libevent-dev libsqlite3-0 libfmt-dev jq
+      - uses: actions/download-artifact@v4
+        with: { name: bin, path: bin }
+      - uses: actions/download-artifact@v4
+        with: { name: state2 }
+      - run: tar -C $HOME -xf state.tar; rm state.tar
+      - run: chmod +x bin/*; bash bin/sync.sh 320
+      - run: tar -C $HOME -cf state.tar nyc; ls -la state.tar
+      - uses: actions/upload-artifact@v4
+        with: { name: state3, path: state.tar, retention-days: 3, compression-level: 1 }
