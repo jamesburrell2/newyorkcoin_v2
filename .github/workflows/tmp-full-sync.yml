@@ -2,6 +2,10 @@ name: Full sync test (temporary)
 on:
   push:
     branches: [ claude/project-thread-stkf60 ]
+concurrency: { group: tmp-full-sync, cancel-in-progress: true }
+permissions: { contents: read, statuses: write }
+env:
+  GH_TOKEN: ${{ github.token }}
 jobs:
   build:
     runs-on: ubuntu-22.04
