@@ -44,9 +44,15 @@ bool CAuxPow::Check(const uint256& hashAuxBlock, int nChainId,
     // Merged-mining header magic bytes: 0xfa 0xbe 0x6d 0x6d
     static const unsigned char MERGED_MINING_HEADER[] = {0xfa, 0xbe, 0x6d, 0x6d};
 
+    if (!coinbaseTx)
+        return error("AuxPow has no coinbase");
+
     // (1) The coinbase tx must be the first transaction in the parent block.
     if (nIndex != 0)
         return error("AuxPow is not a coinbase");
+
+    if (coinbaseTx->vin.empty())
+        return error("AuxPow coinbase has no input");
 
     // Sanity: prevent resource exhaustion from a maliciously long branch.
     if (vChainMerkleBranch.size() > 30)
@@ -60,7 +66,8 @@ bool CAuxPow::Check(const uint256& hashAuxBlock, int nChainId,
         return error("AuxPow merkle root incorrect");
 
     // (3) One-hop attack prevention: the parent block must not itself be an
-    //     AuxPoW block for the same chain.
+    //     AuxPoW block for the same chain. New blocks and headers have to pass the
+    //     wider HasForeignParent() too; blocks stored by v2.1.2 and older may not.
     if (parentBlock.IsAuxpow() && parentBlock.GetChainId() == nChainId)
         return error("AuxPow parent has our chain ID");
 

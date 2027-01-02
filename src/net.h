@@ -918,6 +918,13 @@ public:
     const uint64_t nKeyedNetGroup;
     std::atomic_bool fPauseRecv{false};
     std::atomic_bool fPauseSend{false};
+    /** When fPauseSend last changed from false to true */
+    std::atomic<int64_t> m_pause_send_since{0};
+    void SetPauseSend(bool pause)
+    {
+        if (pause && !fPauseSend) m_pause_send_since = GetSystemTimeInSeconds();
+        fPauseSend = pause;
+    }
 
     bool IsOutboundOrBlockRelayConn() const {
         switch (m_conn_type) {

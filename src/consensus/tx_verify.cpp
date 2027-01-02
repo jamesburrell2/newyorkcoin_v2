@@ -5,6 +5,7 @@
 #include <consensus/tx_verify.h>
 
 #include <consensus/consensus.h>
+#include <consensus/params.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <consensus/validation.h>
@@ -166,7 +167,7 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
     return nSigOps;
 }
 
-bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee)
+bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee, const Consensus::Params& params)
 {
     // are the actual inputs available?
     if (!inputs.HaveInputs(tx)) {
@@ -181,7 +182,7 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
         assert(!coin.IsSpent());
 
         // If prev is coinbase, check that it's matured
-        if (coin.IsCoinBase() && nSpendHeight - coin.nHeight < COINBASE_MATURITY) {
+        if (coin.IsCoinBase() && nSpendHeight - (int)coin.nHeight < params.CoinbaseMaturity(coin.nHeight)) {
             return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-premature-spend-of-coinbase",
                 strprintf("tried to spend coinbase at depth %d", nSpendHeight - coin.nHeight));
         }
@@ -220,16 +221,26 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
                     strprintf("%s: MWEB inputs missing", __func__));
             }
 
+            for (const uint256& frozen_output_id : params.frozen_mweb_output_ids) {
+                if (uint256(input.GetOutputID().vec()) == frozen_output_id) {
+                    return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-frozen-mweb-output",
+                        strprintf("%s: spends frozen MWEB output %s", __func__, input.GetOutputID().ToHex()));
+                }
+            }
+
             if (utxo.GetReceiverPubKey() != input.GetOutputPubKey() || utxo.GetCommitment() != input.GetCommitment()) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-input-mismatch",
                                      strprintf("%s: MWEB input doesn't match UTXO", __func__));
             }
         }
 
-        CAmount mweb_fee = tx.mweb_tx.GetFee();
-        txfee_aux += mweb_fee;
+        const auto mweb_fee = tx.mweb_tx.GetFee();
+        if (!mweb_fee) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-mwebfee-outofrange");
+        }
 
-        if (!MoneyRange(mweb_fee) || !MoneyRange(txfee_aux)) {
+        txfee_aux += *mweb_fee;
+        if (!MoneyRange(*mweb_fee) || !MoneyRange(txfee_aux)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-mwebfee-outofrange");
         }
     }

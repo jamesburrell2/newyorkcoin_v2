@@ -69,9 +69,30 @@ public:
 
     CAuxPow() : nIndex(0), nChainIndex(0) {}
 
+    struct CoinbaseFormatter
+    {
+        template <typename Stream>
+        void Ser(Stream& s, const CTransactionRef& tx)
+        {
+            OverrideStream<Stream>(&s, SER_NETWORK, s.GetVersion() | SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB) << tx;
+        }
+        template <typename Stream>
+        void Unser(Stream& s, CTransactionRef& tx)
+        {
+            CMutableTransaction mtx;
+            s >> mtx;
+            for (CTxIn& in : mtx.vin) in.scriptWitness.SetNull();
+            mtx.mweb_tx.SetNull();
+            mtx.m_hogEx = false;
+            tx = MakeTransactionRef(std::move(mtx));
+        }
+    };
+
     SERIALIZE_METHODS(CAuxPow, obj)
     {
-        READWRITE(obj.coinbaseTx);
+        // The proof commits to the coinbase only through its txid. Witness and MWEB
+        // data could be added by anyone relaying the block, so never keep or send it.
+        READWRITE(Using<CoinbaseFormatter>(obj.coinbaseTx));
         // hashBlock is the parent-block hash in the legacy CMerkleTx wire
         // format; read/write it for round-trip compatibility with bootstrap
         // data produced by the original NYC daemon.
@@ -92,6 +113,10 @@ public:
      */
     bool Check(const uint256& hashAuxBlock, int nChainId,
                const Consensus::Params& params) const;
+
+    /** Whether the parent block carries another chain ID than ours, as v1.x requires. Checked when
+     *  a block or header arrives, not when a block is read back from disk. */
+    bool HasForeignParent(int nChainId) const { return parentBlock.GetChainId() != nChainId; }
 
     /** Get the parent block's PoW hash (used to verify against NYC's target). */
     uint256 GetParentBlockPoWHash() const

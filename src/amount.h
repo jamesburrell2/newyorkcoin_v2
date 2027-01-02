@@ -16,11 +16,11 @@ static const CAmount COIN = 100000000;
 
 /** No amount larger than this (in satoshi) is valid.
  *
- * NewYorkCoin has no maximum coin supply (like Dogecoin), so MAX_MONEY is set
- * to the maximum value of int64_t to allow any valid output amount.
- * MoneyRange still rejects negative values.
+ * This is the largest amount in one transaction (10 billion coins), not the coin
+ * supply, which has no maximum. It is a network rule and matches v1.x. It must stay
+ * well below the int64_t limit so that adding two valid amounts cannot overflow.
  * */
-static const CAmount MAX_MONEY = std::numeric_limits<int64_t>::max();
+static const CAmount MAX_MONEY = 10000000000 * COIN;
 inline bool MoneyRange(const CAmount& nValue) { return (nValue >= 0 && nValue <= MAX_MONEY); }
 
 #endif //  BITCOIN_AMOUNT_H

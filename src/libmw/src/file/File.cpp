@@ -1,144 +1,251 @@
-// Copyright (c) 2018-2021 David Burkett
-// Distributed under the MIT software license, see the accompanying
-// file LICENSE or http://www.opensource.org/licenses/mit-license.php.
-
 #include <mw/file/File.h>
-#include <mw/exceptions/FileException.h>
+#include <mw/common/Logger.h>
+#include <fs.h>
+#include <util/system.h>
 
-#include <fstream>
-#include <ghc/filesystem.hpp>
+#include <cerrno>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace
+{
+void CommitParentDirectory(const FilePath& path)
+{
+#if defined(_WIN32)
+    HANDLE hDirectory = CreateFileW(
+        path.ToBoost().wstring().c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr
+    );
+    if (hDirectory == INVALID_HANDLE_VALUE) {
+        ThrowFile_F("Failed to open directory for syncing: {}", path);
+    }
+
+    if (FlushFileBuffers(hDirectory) == 0) {
+        const DWORD error = GetLastError();
+        CloseHandle(hDirectory);
+        if (error != ERROR_ACCESS_DENIED && error != ERROR_INVALID_FUNCTION) {
+            ThrowFile_F("Failed to sync directory: {}", path);
+        }
+        return;
+    }
+
+    CloseHandle(hDirectory);
+#else
+    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+
+    const int fd = open(path.ToString().c_str(), flags);
+    if (fd < 0) {
+        ThrowFile_F("Failed to open directory for syncing: {}", path);
+    }
+
+    if (fsync(fd) != 0 && errno != EINVAL) {
+        close(fd);
+        ThrowFile_F("Failed to sync directory: {}", path);
+    }
+
+    close(fd);
+#endif
+}
+}
 
 void File::Create()
 {
-    if (!m_path.Exists()) {
-        std::ofstream file(m_path.ToString(), std::ios::binary);
-        if (!file) {
+    m_path.GetParent().CreateDir();
+
+    ghc::filesystem::ifstream inFile(m_path.m_path, std::ios::in | std::ifstream::ate | std::ifstream::binary);
+    if (inFile.is_open()) {
+        inFile.close();
+    } else {
+        LOG_INFO_F("File {} does not exist. Creating it now.", m_path);
+        ghc::filesystem::ofstream outFile(m_path.m_path, std::ios::out | std::ios::binary | std::ios::trunc);
+        if (!outFile.is_open()) {
             ThrowFile_F("Failed to create file: {}", m_path);
         }
+        outFile.close();
     }
-}
-
-size_t File::GetSize() const
-{
-    std::error_code ec;
-    const auto size = ghc::filesystem::file_size(ghc::filesystem::path(m_path.ToString()), ec);
-    if (ec) {
-        ThrowFile_F("Error ({}) getting size of {}", ec.message(), m_path);
-    }
-    return static_cast<size_t>(size);
 }
 
 bool File::Exists() const
 {
-    return m_path.Exists();
+    return m_path.Exists() && !m_path.IsDirectory();
+}
+
+void File::Truncate(const uint64_t size)
+{
+    bool success = false;
+
+#if defined(WIN32)
+    HANDLE hFile = CreateFileW(
+        m_path.m_path.wstring().c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    );
+
+    if (hFile != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER li;
+        li.QuadPart = size;
+        success = SetFilePointerEx(hFile, li, NULL, FILE_BEGIN) && SetEndOfFile(hFile);
+
+        CloseHandle(hFile);
+    }
+#else
+    success = (truncate(m_path.ToString().c_str(), size) == 0);
+#endif
+
+    if (!success) {
+        ThrowFile_F("Failed to truncate {}", m_path);
+    }
 }
 
 std::vector<uint8_t> File::ReadBytes() const
 {
-    std::ifstream file(m_path.ToString(), std::ios::binary | std::ios::ate);
-    if (!file) {
-        ThrowFile_F("Failed to open file for reading: {}", m_path);
+    std::error_code ec;
+    if (!ghc::filesystem::exists(m_path.m_path, ec) || ec) {
+        ThrowFile_F("{} not found", *this);
     }
-    const auto size = static_cast<size_t>(file.tellg());
-    file.seekg(0, std::ios::beg);
-    std::vector<uint8_t> bytes(size);
-    if (size > 0 && !file.read(reinterpret_cast<char*>(bytes.data()), size)) {
-        ThrowFile_F("Failed to read file: {}", m_path);
-    }
-    return bytes;
+
+    size_t size = (size_t)ghc::filesystem::file_size(m_path.m_path, ec);
+
+    return ReadBytes(0, size);
 }
 
 std::vector<uint8_t> File::ReadBytes(const size_t startIndex, const size_t numBytes) const
 {
-    std::ifstream file(m_path.ToString(), std::ios::binary);
-    if (!file) {
-        ThrowFile_F("Failed to open file for reading: {}", m_path);
+    std::error_code ec;
+    if (!ghc::filesystem::exists(m_path.m_path, ec) || ec) {
+        ThrowFile_F("{} not found", *this);
     }
-    file.seekg(static_cast<std::streamoff>(startIndex), std::ios::beg);
+
+    ghc::filesystem::ifstream file(m_path.m_path, std::ios::in | std::ios::binary);
+    if (!file.is_open()) {
+        ThrowFile_F("Failed to open {} for reading", *this);
+    }
+
+    const size_t size = (size_t)ghc::filesystem::file_size(m_path.m_path, ec);
+    if (size < (startIndex + numBytes)) {
+        ThrowFile_F("Failed to read {} bytes from {}.", numBytes, *this);
+    }
+
     std::vector<uint8_t> bytes(numBytes);
-    if (numBytes > 0 && !file.read(reinterpret_cast<char*>(bytes.data()), numBytes)) {
-        ThrowFile_F("Failed to read {} bytes from {}", numBytes, m_path);
-    }
+    file.seekg(startIndex, std::ios::beg);
+    file.read((char*)bytes.data(), numBytes);
+    file.close();
+
     return bytes;
 }
 
 void File::Write(const std::vector<uint8_t>& bytes)
 {
-    std::ofstream file(m_path.ToString(), std::ios::binary | std::ios::trunc);
-    if (!file) {
-        ThrowFile_F("Failed to open file for writing: {}", m_path);
+    if (!Exists()) {
+        Create();
     }
-    if (!bytes.empty() && !file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size())) {
-        ThrowFile_F("Failed to write file: {}", m_path);
+
+    ghc::filesystem::ofstream file(m_path.m_path, std::ios::out | std::ios::binary | std::ios::app);
+    if (!file.is_open()) {
+        ThrowFile_F("Failed to write to file: {}", m_path);
     }
+
+    file.write((const char*)bytes.data(), bytes.size());
+    file.close();
 }
 
 void File::Write(const size_t startIndex, const std::vector<uint8_t>& bytes, const bool truncate)
 {
-    const auto flags = truncate
-        ? (std::ios::binary | std::ios::in | std::ios::out)
-        : (std::ios::binary | std::ios::in | std::ios::out);
-    std::fstream file(m_path.ToString(), flags);
-    if (!file) {
-        // File may not exist yet; create it
-        std::ofstream create(m_path.ToString(), std::ios::binary);
-        if (!create) {
-            ThrowFile_F("Failed to create file for writing: {}", m_path);
-        }
-        create.close();
-        file.open(m_path.ToString(), flags);
-        if (!file) {
-            ThrowFile_F("Failed to open file for writing: {}", m_path);
-        }
+    if (!Exists()) {
+        Create();
     }
-    file.seekp(static_cast<std::streamoff>(startIndex), std::ios::beg);
-    if (!bytes.empty() && !file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size())) {
-        ThrowFile_F("Failed to write to file: {}", m_path);
-    }
-    if (truncate) {
-        const auto endPos = static_cast<std::streamoff>(startIndex + bytes.size());
+    
+    if (!bytes.empty()) {
+        ghc::filesystem::fstream file(m_path.m_path, std::ios::in | std::ios::out | std::ios::binary);
+        if (!file.is_open()) {
+            ThrowFile_F("Failed to write to file: {}", m_path);
+        }
+
+        file.seekp(startIndex, std::ios::beg);
+        file.write((const char*)bytes.data(), bytes.size());
         file.close();
-        std::error_code ec;
-        ghc::filesystem::resize_file(ghc::filesystem::path(m_path.ToString()), endPos, ec);
-        if (ec) {
-            ThrowFile_F("Error ({}) truncating {}", ec.message(), m_path);
-        }
+    }
+
+    if (truncate) {
+        Truncate(startIndex + bytes.size());
     }
 }
 
 void File::WriteBytes(const std::unordered_map<uint64_t, uint8_t>& bytes)
 {
-    std::fstream file(m_path.ToString(), std::ios::binary | std::ios::in | std::ios::out);
-    if (!file) {
-        ThrowFile_F("Failed to open file for writing bytes: {}", m_path);
+    ghc::filesystem::fstream file(m_path.m_path, std::ios_base::binary | std::ios_base::out | std::ios_base::in);
+
+    for (auto iter : bytes) {
+        file.seekp(iter.first);
+        file.write((const char*)&iter.second, 1);
     }
-    for (const auto& pair : bytes) {
-        file.seekp(static_cast<std::streamoff>(pair.first), std::ios::beg);
-        const char byte = static_cast<char>(pair.second);
-        if (!file.write(&byte, 1)) {
-            ThrowFile_F("Failed to write byte at offset {} in {}", pair.first, m_path);
-        }
+
+    file.close();
+}
+
+void File::Commit() const
+{
+    FILE* file = fsbridge::fopen(m_path.ToBoost(), "rb+");
+    if (file == nullptr) {
+        ThrowFile_F("Failed to open {} for syncing", *this);
+    }
+
+    if (!FileCommit(file)) {
+        fclose(file);
+        ThrowFile_F("Failed to sync {}", *this);
+    }
+
+    fclose(file);
+
+    if (m_path.m_path.has_parent_path()) {
+        CommitParentDirectory(m_path.GetParent());
     }
 }
 
-void File::Truncate(const uint64_t size)
+size_t File::GetSize() const
 {
-    std::error_code ec;
-    ghc::filesystem::resize_file(ghc::filesystem::path(m_path.ToString()), size, ec);
-    if (ec) {
-        ThrowFile_F("Error ({}) truncating {}", ec.message(), m_path);
+    if (!m_path.Exists()) {
+        return 0;
     }
+
+    std::error_code ec;
+    const size_t size = (size_t)ghc::filesystem::file_size(m_path.m_path, ec);
+    if (ec) {
+        ThrowFile_F("Failed to determine size of {}", *this);
+    }
+
+    return size;
 }
 
 void File::CopyTo(const FilePath& new_path) const
 {
+    if (new_path.Exists()) {
+        new_path.Remove();
+    }
+
     std::error_code ec;
-    ghc::filesystem::copy_file(
-        ghc::filesystem::path(m_path.ToString()),
-        ghc::filesystem::path(new_path.ToString()),
-        ghc::filesystem::copy_options::overwrite_existing,
-        ec);
+    ghc::filesystem::copy(m_path.m_path, new_path.m_path, ec);
     if (ec) {
-        ThrowFile_F("Error ({}) copying {} to {}", ec.message(), m_path, new_path);
+        ThrowFile_F("Failed to copy {} to {}", m_path, new_path);
     }
 }

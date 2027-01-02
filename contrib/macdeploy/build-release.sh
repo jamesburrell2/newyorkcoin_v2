@@ -121,7 +121,12 @@ endstep
 step "Create $OUT"
 rm -rf /tmp/dmgroot "$OUT" && mkdir /tmp/dmgroot
 cp -R "$APP" /tmp/dmgroot/ && ln -s /Applications /tmp/dmgroot/Applications
-hdiutil create -volname "NewYorkCoin Core" -srcfolder /tmp/dmgroot -format UDZO -ov "$OUT"
+# macOS sometimes reports "Resource busy" here while it still scans the new files.
+for try in 1 2 3 4 5; do
+  hdiutil create -volname "NewYorkCoin Core" -srcfolder /tmp/dmgroot -format UDZO -ov "$OUT" && break
+  [ "$try" != 5 ] || exit 1
+  sleep $((try * 10))
+done
 endstep
 
 step "Start the app from the DMG, with Homebrew out of the way"

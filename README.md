@@ -1,4 +1,4 @@
-NewYorkCoin Core v2.1.2
+NewYorkCoin Core v2.1.3
 =======================
 
 > **WARNING: EXPERIMENTAL SOFTWARE - READ BEFORE USE**
@@ -105,9 +105,8 @@ itself a fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin).
     commitments, and ordinals metadata — building on the Taproot script path
     infrastructure.
 
-14. **DNS seed infrastructure, checkpoints, and security audit** — add reliable
-    DNS seeds, embed mainnet checkpoints, and commission a third-party security
-    audit before recommending production use.
+14. **DNS seed infrastructure and security audit** — add reliable DNS seeds and
+    commission a third-party security audit before recommending production use.
 
 ### Fork Lineage
 
@@ -405,13 +404,13 @@ OP_RETURN  (or anywhere in scriptSig)
 | Correct `R` address generation | ✅ OK |
 | NYC branding throughout GUI | ✅ OK |
 | KGW difficulty algorithm | ✅ OK |
-| Full chain sync | ✅ Synced (height ~12.6M, April 2026) |
+| Full chain sync from block 0 | ✅ OK from v2.1.3 (to block 13,338,766, January 2027). New nodes on v2.0.3–v2.1.2 stop at block 0 |
 | AuxPoW merged mining | ✅ OK — chain ID 1985 (0x07C1), `createauxblock` RPC |
 | ElectrumX public endpoint | ✅ `electrum.paywith.nyc:50002` (SSL) |
 | Release binaries (Linux/Windows/macOS) | ✅ Available — see [Releases](https://github.com/jamesburrell2/newyorkcoin_v2/releases) |
 | SHA256 / MD5 checksums for releases | ✅ Included in each release |
 | DNS seed servers | ⚠️ Offline — use `addnode` |
-| Checkpoints | 🔲 Planned |
+| Checkpoints | ✅ Up to block 13,300,000 |
 | Rosetta API | ✅ **Deployed** — `https://rosetta.paywith.nyc`, version 1.0, tested with Coinbase's `rosetta-cli` |
 | Atomic Swaps | 🧪 Experimental tool in `contrib/nycswap` |
 | NYC Ordinals | 🔲 Planned |

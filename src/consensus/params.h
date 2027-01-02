@@ -6,8 +6,10 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <consensus/consensus.h>
 #include <uint256.h>
 #include <limits>
+#include <vector>
 
 namespace Consensus {
 
@@ -96,11 +98,30 @@ struct Params {
     bool fPowNoRetargeting;
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
+    /** First block whose difficulty follows GetNextWorkRequired(). Older blocks were mined
+     *  under a different rule and are secured by the checkpoints instead. */
+    int nDigiShieldHeight{0};
+    /** Coinbase maturity for coinbases mined at nDigiShieldHeight or later */
+    int nDigiShieldCoinbaseMaturity{COINBASE_MATURITY};
+    /** Depth at which a coinbase mined at the given height can be spent */
+    int CoinbaseMaturity(int nCoinHeight) const { return nCoinHeight >= nDigiShieldHeight ? nDigiShieldCoinbaseMaturity : COINBASE_MATURITY; }
     int64_t DifficultyAdjustmentInterval() const { return nPowTargetTimespan / nPowTargetSpacing; }
     /** The best chain should have at least this much work */
     uint256 nMinimumChainWork;
     /** By default assume that the signatures in ancestors of this block are valid */
     uint256 defaultAssumeValid;
+
+    /** Optional one-block grandfather for the known MWEB input-metadata exploit. */
+    uint256 mweb_input_metadata_grandfather_blockhash;
+
+    /** MWEB kernels signaling pegouts must contain at least one pegout at and after this height. */
+    int mweb_pegout_feature_activation_height{0};
+
+    /** MWEB kernels signaling extra data must contain non-empty extra data at and after this height. */
+    int mweb_extradata_feature_activation_height{0};
+
+    /** Frozen MWEB output IDs that may not be spent. */
+    std::vector<uint256> frozen_mweb_output_ids;
 
     /**
      * If true, witness commitments contain a payload equal to a Bitcoin Script solution
@@ -118,6 +139,9 @@ struct Params {
      *  Miners must put exactly this ID in the merged-mining commitment so that
      *  the same parent block cannot be reused for a different chain. */
     int nAuxpowChainId{1985};
+
+    /** Refuse blocks without our chain ID from nDigiShieldHeight on, and merge-mined ones before it */
+    bool fStrictChainId{false};
 
     /** If nonzero, new blocks use nVersion = (chain ID << 16) | nBlockBaseVersion.
      *  v1.3 and v1.14 nodes reject every block that lacks the chain ID, and v1.3 nodes

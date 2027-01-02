@@ -4516,8 +4516,8 @@ static RPCHelpMan importmnemonic()
 {
     return RPCHelpMan{"importmnemonic",
                 "\nImport a BIP39 mnemonic phrase and set it as the wallet HD seed.\n"
-                "The seed is derived via BIP32 (HMAC-SHA512 with key \"Bitcoin seed\"), so the\n"
-                "same mnemonic produces the same root key in any BIP32-compatible wallet.\n"
+                "The same phrase always restores the same addresses in NewYorkCoin Core. Other\n"
+                "wallets derive different addresses from it, so it can't move coins between them.\n"
                 "\nThis replaces the current HD seed. You MUST back up your wallet after this.\n"
                 "\nNote: The wallet must support HD key derivation (not a watch-only wallet).\n" +
         HELP_REQUIRING_PASSPHRASE,
