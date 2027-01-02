@@ -98,10 +98,18 @@ static const unsigned int BLOCK_STALLING_TIMEOUT = 2;
 /** Number of headers sent in one getheaders result. We rely on the assumption that if a peer sends
  *  less than this number, we reached its tip. Changing this value is a protocol upgrade. */
 static const unsigned int MAX_HEADERS_RESULTS = 2000;
+/** A headers message this large is full even with fewer headers, because merge-mining proofs can be
+ *  large. A header with its proof is under 1 MB, so the message stays below the protocol limit. */
+static const size_t FULL_HEADERS_MESSAGE_SIZE = 2900000;
 /** How long to wait for an answer to getheaders before asking the same peer again (in seconds) */
 static constexpr int64_t HEADERS_RESPONSE_TIME = 120;
 /** During initial sync, how many more peers to fetch headers from when they announce blocks */
 static const int MAX_EXTRA_HEADERS_SYNC_PEERS = 2;
+/** How long such a peer keeps its place, and how long until it can get one again (in seconds) */
+static constexpr int64_t HEADERS_PLACE_TIME = 10 * 60;
+static constexpr int64_t HEADERS_PLACE_RETRY = 60 * 60;
+/** Nobody loses a place for lack of time while this many headers arrive in HEADERS_PLACE_TIME */
+static constexpr int HEADERS_PLACE_PROGRESS = 100000;
 /** Maximum depth of blocks we're willing to serve as compact blocks to peers
  *  when requested. For older blocks, a regular BLOCK response will be sent. */
 static const int MAX_CMPCTBLOCK_DEPTH = 5;
@@ -111,6 +119,12 @@ static const int MAX_BLOCKTXN_DEPTH = 10;
 static const int MAX_MWEB_LEAFSET_DEPTH = 10;
 /** Maximum number of MWEB UTXOs that can be requested in a batch. */
 static const uint16_t MAX_REQUESTED_MWEB_UTXOS = 4096;
+/** Serving an MWEB leafset/UTXO request rewinds and replays up to MAX_MWEB_LEAFSET_DEPTH blocks under cs_main,
+ *  so each request is expensive. Rate-limit these across the node to bound the CPU peers can force, including
+ *  by reconnecting. Values are deliberately conservative: a small burst, refilled slowly.
+ *  These messages are only used by external light clients, so throttling does not affect the node's own operation. */
+static constexpr double MWEB_SERVE_MAX_TOKENS{32.0};
+static constexpr double MWEB_SERVE_REFILL_PER_SECOND{0.5};
 /** Size of the "block download window": how far ahead of our current height do we fetch?
  *  Larger windows tolerate larger download speed differences between peer, but increase the potential
  *  degree of disordering of blocks on disk (which make reindexing and pruning harder). We'll probably
@@ -326,6 +340,8 @@ struct CNodeState {
     int64_t m_last_getheaders{0};
     //! Whether a block announcement made us start fetching headers from this peer during initial sync
     bool m_headers_from_inv{false};
+    //! When that happened last, or 0 (in seconds)
+    int64_t m_headers_from_inv_since{0};
     //! Since when we're stalling block download progress (in microseconds), or 0.
     int64_t nStallingSince;
     std::list<QueuedBlock> vBlocksInFlight;
@@ -735,7 +751,7 @@ static bool MaybeSendGetHeaders(CConnman& connman, CNode& node, const CBlockLoca
 {
     CNodeState* state = State(node.GetId());
     const int64_t now = GetTime();
-    if (state->m_last_getheaders != 0 && now - state->m_last_getheaders <= HEADERS_RESPONSE_TIME) return false;
+    if (state->m_last_getheaders != 0 && now >= state->m_last_getheaders && now - state->m_last_getheaders <= HEADERS_RESPONSE_TIME) return false;
     connman.PushMessage(&node, CNetMsgMaker(node.GetCommonVersion()).Make(NetMsgType::GETHEADERS, locator, stop_hash));
     state->m_last_getheaders = now;
     return true;
@@ -745,12 +761,24 @@ static bool MaybeSendGetHeaders(CConnman& connman, CNode& node, const CBlockLoca
  *  from another one already. Peers that don't answer lose their place to the next one. */
 static bool CanAddHeadersPeer(const CNodeState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
-    if (!state.fPreferredDownload && nPreferredDownload > 0) return false;
+    const int64_t now = GetTime();
+    // While headers keep coming in quickly there is no need to try other peers.
+    static int progress_height GUARDED_BY(cs_main) = 0;
+    static int64_t progress_time GUARDED_BY(cs_main) = 0;
+    if (pindexBestHeader->nHeight >= progress_height + HEADERS_PLACE_PROGRESS) {
+        progress_height = pindexBestHeader->nHeight;
+        progress_time = now;
+    }
+    const auto older_than = [now](int64_t since, int64_t age) { return now < since || now - since > age; };
+    const bool slow = older_than(progress_time, HEADERS_PLACE_TIME);
+    if (state.m_headers_from_inv_since != 0 && !older_than(state.m_headers_from_inv_since, HEADERS_PLACE_RETRY)) return false;
     int active = 0;
     for (auto& entry : mapNodeState) {
         CNodeState& other = entry.second;
-        if (!other.m_headers_from_inv) continue;
-        if (other.m_last_getheaders != 0 && GetTime() - other.m_last_getheaders > HEADERS_RESPONSE_TIME) {
+        // Inbound peers have places of their own, so neither kind can block the other.
+        if (!other.m_headers_from_inv || other.fPreferredDownload != state.fPreferredDownload) continue;
+        if ((slow && older_than(other.m_headers_from_inv_since, HEADERS_PLACE_TIME)) ||
+            (other.m_last_getheaders != 0 && older_than(other.m_last_getheaders, HEADERS_RESPONSE_TIME))) {
             other.m_headers_from_inv = false;
         } else {
             ++active;
@@ -1164,8 +1192,21 @@ bool PeerManager::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidationSt
     case BlockValidationResult::BLOCK_RESULT_UNSET:
         break;
     // The node is providing invalid data:
-    case BlockValidationResult::BLOCK_CONSENSUS:
     case BlockValidationResult::BLOCK_MUTATED:
+        // BIP 152 permits compact-block peers to forward blocks after checking
+        // only the header. MWEB block bodies are not committed to by that
+        // header, however, so accepting bad MWEB bodies from compact-block
+        // peers without penalty permits their expensive validation to be
+        // replayed indefinitely.
+        if (!via_compact_block ||
+            state.GetRejectReason() == "bad-blk-mweb" ||
+            state.GetRejectReason() == "bad-mweb-empty-pegout" ||
+            state.GetRejectReason() == "bad-mweb-empty-extradata") {
+            Misbehaving(nodeid, 100, message);
+            return true;
+        }
+        break;
+    case BlockValidationResult::BLOCK_CONSENSUS:
         if (!via_compact_block) {
             Misbehaving(nodeid, 100, message);
             return true;
@@ -1546,6 +1587,23 @@ bool static AlreadyHaveTx(const GenTxid& gtxid, const CTxMemPool& mempool) EXCLU
     return recentRejects->contains(hash) || mempool.exists(gtxid);
 }
 
+/**
+ * Return true when a transaction's txid/wtxid can identify a different MWEB
+ * relay payload. MWEB data and the HogEx marker are excluded from both hashes.
+ * A pegin with its required MWEB body stripped must also be classified here,
+ * even though HasMWEBTx() is false for that invalid relay variant.
+ */
+bool static HasUncommittedMWEBPayload(const CTransaction& tx)
+{
+    if (tx.HasMWEBTx() || tx.IsHogEx()) return true;
+
+    for (const CTxOut& txout : tx.vout) {
+        if (txout.scriptPubKey.IsMWEBPegin()) return true;
+    }
+
+    return false;
+}
+
 bool static AlreadyHaveBlock(const uint256& block_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     return LookupBlockIndex(block_hash) != nullptr;
@@ -1701,15 +1759,20 @@ void static ProcessGetBlockData(CNode& pfrom, const CChainParams& chainparams, c
             // as the network format matches the format on disk
             std::vector<uint8_t> block_data;
             if (!ReadRawBlockFromDisk(block_data, pindex, chainparams.MessageStart())) {
-                assert(!"cannot load block from disk");
+                LogPrintf("Cannot load block %s from disk, disconnect peer=%d\n", pindex->GetBlockHash().ToString(), pfrom.GetId());
+                pfrom.fDisconnect = true;
+                return;
             }
             connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::BLOCK, MakeSpan(block_data)));
             // Don't set pblock as we've sent the block
         } else {
             // Send block from disk
             std::shared_ptr<CBlock> pblockRead = std::make_shared<CBlock>();
-            if (!ReadBlockFromDisk(*pblockRead, pindex, consensusParams))
-                assert(!"cannot load block from disk");
+            if (!ReadBlockFromDisk(*pblockRead, pindex, consensusParams)) {
+                LogPrintf("Cannot load block %s from disk, disconnect peer=%d\n", pindex->GetBlockHash().ToString(), pfrom.GetId());
+                pfrom.fDisconnect = true;
+                return;
+            }
             pblock = pblockRead;
         }
         if (pblock) {
@@ -1797,6 +1860,38 @@ struct MWEBLeafsetMsg
     BitSet leafset;
 };
 
+/** Node-wide token-bucket rate limiter for expensive MWEB leafset/UTXO serving
+ *  requests. Returns true (and consumes a token) if the request may be served
+ *  now. Serving each request rewinds/replays up to MAX_MWEB_LEAFSET_DEPTH
+ *  blocks under cs_main, so without this an unauthenticated peer could pin the
+ *  node by flooding valid requests. */
+static bool AllowMWEBServe(CNode& pfrom) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    // Whitelisted peers (e.g. -whitelist / PF_NOBAN) are exempt.
+    if (pfrom.HasPermission(PF_NOBAN)) {
+        return true;
+    }
+
+    // This state is independent of CNodeState so reconnecting cannot reset the
+    // node-wide allowance.
+    static double node_tokens{MWEB_SERVE_MAX_TOKENS};
+    static std::chrono::microseconds node_timestamp{GetTime<std::chrono::microseconds>()};
+
+    const auto now = GetTime<std::chrono::microseconds>();
+    const auto node_time_diff = std::max(now - node_timestamp, std::chrono::microseconds{0});
+    node_tokens = std::min<double>(
+        node_tokens + Ticks<SecondsDouble>(node_time_diff) * MWEB_SERVE_REFILL_PER_SECOND,
+        MWEB_SERVE_MAX_TOKENS);
+    node_timestamp = now;
+
+    if (node_tokens < 1.0) {
+        return false;
+    }
+
+    node_tokens -= 1.0;
+    return true;
+}
+
 static void ProcessGetMWEBLeafset(CNode& pfrom, const ChainstateManager& chainman, const CChainParams& chainparams, const CInv& inv, CConnman& connman)
 {
     ActivateBestChainIfNeeded(chainparams, inv);
@@ -1834,6 +1929,12 @@ static void ProcessGetMWEBLeafset(CNode& pfrom, const ChainstateManager& chainma
         if (!pfrom.HasPermission(PF_NOBAN)) {
             pfrom.fDisconnect = true;
         }
+        return;
+    }
+
+    // Rate-limit before the expensive rewind/replay below.
+    if (!AllowMWEBServe(pfrom)) {
+        LogPrint(BCLog::NET, "Rate-limiting mweb leafset request from peer=%d\n", pfrom.GetId());
         return;
     }
 
@@ -1916,8 +2017,6 @@ static void ProcessGetMWEBUTXOs(CNode& pfrom, const ChainstateManager& chainman,
         return;
     }
 
-    // TODO: Add an outbound limit
-
     // For performance reasons, we limit how many blocks can be undone in order to rebuild the leafset
     if (chainman.ActiveChain().Tip()->nHeight - pindex->nHeight > MAX_MWEB_LEAFSET_DEPTH) {
         LogPrint(BCLog::NET, "Ignore getmwebutxos below MAX_MWEB_LEAFSET_DEPTH threshold from peer=%d\n", pfrom.GetId());
@@ -1936,6 +2035,12 @@ static void ProcessGetMWEBUTXOs(CNode& pfrom, const ChainstateManager& chainman,
         if (!pfrom.HasPermission(PF_NOBAN)) {
             pfrom.fDisconnect = true;
         }
+        return;
+    }
+
+    // Rate-limit before the expensive rewind/replay below.
+    if (!AllowMWEBServe(pfrom)) {
+        LogPrint(BCLog::NET, "Rate-limiting getmwebutxos request from peer=%d\n", pfrom.GetId());
         return;
     }
 
@@ -2142,7 +2247,7 @@ void PeerManager::SendBlockTransactions(CNode& pfrom, const CBlock& block, const
     m_connman.PushMessage(&pfrom, msgMaker.Make(nSendFlags, NetMsgType::BLOCKTXN, resp));
 }
 
-void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHeader>& headers, bool via_compact_block)
+void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHeader>& headers, bool via_compact_block, bool full_size)
 {
     const CNetMsgMaker msgMaker(pfrom.GetCommonVersion());
     size_t nCount = headers.size();
@@ -2228,7 +2333,7 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
             nodestate->m_last_block_announcement = GetTime();
         }
 
-        if (nCount == MAX_HEADERS_RESULTS) {
+        if (nCount == MAX_HEADERS_RESULTS || full_size) {
             // Headers message had its maximum size; the peer may have more headers.
             // TODO: optimize: if pindexLast is an ancestor of ::ChainActive().Tip or pindexBestHeader, continue
             // from there instead.
@@ -2290,7 +2395,7 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
         }
         // If we're in IBD, we want outbound peers that will serve us a useful
         // chain. Disconnect peers that are on chains with insufficient work.
-        if (::ChainstateActive().IsInitialBlockDownload() && nCount != MAX_HEADERS_RESULTS) {
+        if (::ChainstateActive().IsInitialBlockDownload() && nCount != MAX_HEADERS_RESULTS && !full_size) {
             // When nCount < MAX_HEADERS_RESULTS, we know we have no more
             // headers to fetch from this peer.
             if (nodestate->pindexBestKnownBlock && nodestate->pindexBestKnownBlock->nChainWork < nMinimumChainWork) {
@@ -2393,7 +2498,9 @@ void PeerManager::ProcessOrphanTx(std::set<uint256>& orphan_work_set)
                 // for concerns around weakening security of unupgraded nodes
                 // if we start doing this too early.
                 assert(recentRejects);
-                recentRejects->insert(porphanTx->GetWitnessHash());
+                if (!HasUncommittedMWEBPayload(*porphanTx)) {
+                    recentRejects->insert(porphanTx->GetWitnessHash());
+                }
                 // If the transaction failed for TX_INPUTS_NOT_STANDARD,
                 // then we know that the witness was irrelevant to the policy
                 // failure, since this check depends only on the txid
@@ -2402,7 +2509,9 @@ void PeerManager::ProcessOrphanTx(std::set<uint256>& orphan_work_set)
                 // processing of this transaction in the event that child
                 // transactions are later received (resulting in
                 // parent-fetching by txid via the orphan-handling logic).
-                if (state.GetResult() == TxValidationResult::TX_INPUTS_NOT_STANDARD && porphanTx->GetWitnessHash() != porphanTx->GetHash()) {
+                if (!HasUncommittedMWEBPayload(*porphanTx) &&
+                    state.GetResult() == TxValidationResult::TX_INPUTS_NOT_STANDARD &&
+                    porphanTx->GetWitnessHash() != porphanTx->GetHash()) {
                     // We only add the txid if it differs from the wtxid, to
                     // avoid wasting entries in the rolling bloom filter.
                     recentRejects->insert(porphanTx->GetHash());
@@ -2693,6 +2802,15 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
             std::string strSubVer;
             vRecv >> LIMITED_STRING(strSubVer, MAX_SUBVERSION_LENGTH);
             cleanSubVer = SanitizeString(strSubVer);
+        }
+        // Other scrypt coins use the same message start bytes, and their nodes can
+        // end up in the address lists. They have no NewYorkCoin blocks, so don't
+        // let them hold an automatic outbound place or count as good addresses (v1.3 drops them as well).
+        if (m_chainparams.NetworkIDString() == CBaseChainParams::MAIN && (pfrom.ExpectServicesFromConn() || pfrom.IsFeelerConn()) &&
+            cleanSubVer.find("NewYorkCoin") == std::string::npos) {
+            LogPrint(BCLog::NET, "peer=%d is not a NewYorkCoin node (%s); disconnecting\n", pfrom.GetId(), cleanSubVer);
+            pfrom.fDisconnect = true;
+            return;
         }
         if (!vRecv.empty()) {
             vRecv >> nStartingHeight;
@@ -3133,7 +3251,10 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
             if ((state.fSyncStarted || state.m_headers_from_inv || add_peer) &&
                 MaybeSendGetHeaders(m_connman, pfrom, ::ChainActive().GetLocator(pindexBestHeader), uint256())) {
                 LogPrint(BCLog::NET, "getheaders (%d) %s to peer=%d\n", pindexBestHeader->nHeight, best_block->ToString(), pfrom.GetId());
-                if (add_peer) state.m_headers_from_inv = true;
+                if (add_peer) {
+                    state.m_headers_from_inv = true;
+                    state.m_headers_from_inv_since = GetTime();
+                }
             }
         }
 
@@ -3259,8 +3380,11 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
 
             if (pindex->nHeight >= ::ChainActive().Height() - MAX_BLOCKTXN_DEPTH) {
                 CBlock block;
-                bool ret = ReadBlockFromDisk(block, pindex, m_chainparams.GetConsensus());
-                assert(ret);
+                if (!ReadBlockFromDisk(block, pindex, m_chainparams.GetConsensus())) {
+                    LogPrintf("Cannot load block %s from disk, disconnect peer=%d\n", pindex->GetBlockHash().ToString(), pfrom.GetId());
+                    pfrom.fDisconnect = true;
+                    return;
+                }
 
                 SendBlockTransactions(pfrom, block, req);
                 return;
@@ -3329,6 +3453,7 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         // we must use CBlocks, as CBlockHeaders won't include the 0x00 nTx count at the end
         std::vector<CBlock> vHeaders;
         int nLimit = MAX_HEADERS_RESULTS;
+        size_t nSize = 0;
         LogPrint(BCLog::NET, "getheaders %d to %s from peer=%d\n", (pindex ? pindex->nHeight : -1), hashStop.IsNull() ? "end" : hashStop.ToString(), pfrom.GetId());
         for (; pindex; pindex = ::ChainActive().Next(pindex))
         {
@@ -3337,7 +3462,8 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 pindex = pindex->pprev; // the last header the peer will have
                 break;
             }
-            if (--nLimit <= 0 || pindex->GetBlockHash() == hashStop)
+            nSize += GetSerializeSize(vHeaders.back(), PROTOCOL_VERSION);
+            if (--nLimit <= 0 || nSize >= FULL_HEADERS_MESSAGE_SIZE || pindex->GetBlockHash() == hashStop)
                 break;
         }
         // pindex can be nullptr either if we sent ::ChainActive().Tip() OR
@@ -3527,8 +3653,14 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 // for concerns around weakening security of unupgraded nodes
                 // if we start doing this too early.
                 assert(recentRejects);
-                recentRejects->insert(tx.GetWitnessHash());
-                m_txrequest.ForgetTxHash(tx.GetWitnessHash());
+                // MWEB transaction identifiers do not commit to the MWEB
+                // payload. Caching a rejection would allow an invalid relay
+                // variant to suppress a valid transaction with the same
+                // identifiers.
+                if (!HasUncommittedMWEBPayload(tx)) {
+                    recentRejects->insert(tx.GetWitnessHash());
+                    m_txrequest.ForgetTxHash(tx.GetWitnessHash());
+                }
                 // If the transaction failed for TX_INPUTS_NOT_STANDARD,
                 // then we know that the witness was irrelevant to the policy
                 // failure, since this check depends only on the txid
@@ -3537,7 +3669,9 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 // processing of this transaction in the event that child
                 // transactions are later received (resulting in
                 // parent-fetching by txid via the orphan-handling logic).
-                if (state.GetResult() == TxValidationResult::TX_INPUTS_NOT_STANDARD && tx.GetWitnessHash() != tx.GetHash()) {
+                if (!HasUncommittedMWEBPayload(tx) &&
+                    state.GetResult() == TxValidationResult::TX_INPUTS_NOT_STANDARD &&
+                    tx.GetWitnessHash() != tx.GetHash()) {
                     recentRejects->insert(tx.GetHash());
                     m_txrequest.ForgetTxHash(tx.GetHash());
                 }
@@ -3608,6 +3742,13 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         if (!LookupBlockIndex(cmpctblock.header.GetHash())) {
             received_new_header = true;
         }
+        }
+
+        // The compact block can also be a relayed copy with a damaged proof, but no honest
+        // node sends one: they check the proof before they announce the block.
+        if (!CheckHeaderProof(cmpctblock.header, cmpctblock.header.auxpow.get(), m_chainparams.GetConsensus())) {
+            Misbehaving(pfrom.GetId(), 100, "compact block with invalid proof of work");
+            return;
         }
 
         const CBlockIndex *pindex = nullptr;
@@ -3901,6 +4042,7 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         }
 
         std::vector<CBlockHeader> headers;
+        const bool full_size = vRecv.size() >= FULL_HEADERS_MESSAGE_SIZE;
 
         // Bypass the normal CBlock deserialization, as we don't want to risk deserializing 2000 full blocks.
         unsigned int nCount = ReadCompactSize(vRecv);
@@ -3909,20 +4051,28 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
             return;
         }
         headers.resize(nCount);
+        std::vector<CAuxPow> proofs(nCount);
         for (unsigned int n = 0; n < nCount; n++) {
             vRecv >> headers[n];
             if (headers[n].IsAuxpow()) {
                 // NYC (and other AuxPoW coins) include the full AuxPoW proof
                 // after the 80-byte base header in headers messages.
-                // Read and discard it — we only need the base header here.
-                CAuxPow auxpow;
-                vRecv >> auxpow;
+                vRecv >> proofs[n];
             }
             ReadCompactSize(vRecv); // ignore tx count; assume it is 0.
         }
 
+        // A merge-mined header alone doesn't show any work, so check the proofs here. That is slow,
+        // so skip known headers, and stop where the rest can't be stored anyway. Headers past
+        // that point are dropped, so an unchecked one never gets any further.
+        std::vector<bool> check_proof(nCount, false);
         {
             LOCK(cs_main);
+            // An answer to getheaders always connects, so this many that don't are from another chain.
+            if (nCount > MAX_BLOCKS_TO_ANNOUNCE && !LookupBlockIndex(headers[0].hashPrevBlock)) {
+                Misbehaving(pfrom.GetId(), 20, strprintf("%d non-connecting headers", nCount));
+                return;
+            }
             // Take this as the answer to our last getheaders. During initial sync, new blocks announced
             // with headers don't connect yet, and aren't an answer.
             if (nCount == 0 || !::ChainstateActive().IsInitialBlockDownload() || LookupBlockIndex(headers[0].hashPrevBlock)) {
@@ -3931,9 +4081,26 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 // A short answer without anything new: let another peer have this one's place.
                 if (nCount == 0 || (nCount < MAX_HEADERS_RESULTS && LookupBlockIndex(headers.back().GetHash()))) state.m_headers_from_inv = false;
             }
+            for (unsigned int n = 0; n < nCount; n++) {
+                const CBlockIndex* known = LookupBlockIndex(headers[n].GetHash());
+                const CBlockIndex* parent = n == 0 ? LookupBlockIndex(headers[n].hashPrevBlock) : nullptr;
+                check_proof[n] = headers[n].IsAuxpow() && !known;
+                const bool connects = n == 0 ? parent != nullptr : headers[n].hashPrevBlock == headers[n - 1].GetHash();
+                const bool failed = (known && known->nStatus & BLOCK_FAILED_MASK) || (parent && parent->nStatus & BLOCK_FAILED_MASK);
+                if ((!connects || failed) && nCount >= MAX_BLOCKS_TO_ANNOUNCE) {
+                    nCount = n + 1;
+                    headers.resize(nCount);
+                }
+            }
+        }
+        for (unsigned int n = 0; n < nCount; n++) {
+            if (check_proof[n] && !CheckHeaderProof(headers[n], &proofs[n], m_chainparams.GetConsensus())) {
+                Misbehaving(pfrom.GetId(), 100, "header with invalid proof of work");
+                return;
+            }
         }
 
-        return ProcessHeadersMessage(pfrom, headers, /*via_compact_block=*/false);
+        return ProcessHeadersMessage(pfrom, headers, /*via_compact_block=*/false, full_size);
     }
 
     if (msg_type == NetMsgType::BLOCK)
@@ -4383,8 +4550,11 @@ void PeerManager::ConsiderEviction(CNode& pto, int64_t time_in_seconds)
                 pto.fDisconnect = true;
             } else {
                 assert(state.m_chain_sync.m_work_header);
+                // Send this even if the peer still owes us an answer: otherwise it could keep its
+                // place forever by making us send another request just before every check.
+                m_connman.PushMessage(&pto, msgMaker.Make(NetMsgType::GETHEADERS, ::ChainActive().GetLocator(state.m_chain_sync.m_work_header->pprev), uint256()));
+                state.m_last_getheaders = GetTime();
                 LogPrint(BCLog::NET, "sending getheaders to outbound peer=%d to verify chain work (current best known block:%s, benchmark blockhash: %s)\n", pto.GetId(), state.pindexBestKnownBlock != nullptr ? state.pindexBestKnownBlock->GetBlockHash().ToString() : "<none>", state.m_chain_sync.m_work_header->GetBlockHash().ToString());
-                MaybeSendGetHeaders(m_connman, pto, ::ChainActive().GetLocator(state.m_chain_sync.m_work_header->pprev), uint256());
                 state.m_chain_sync.m_sent_getheaders = true;
                 // Bump the timeout to allow a response, which could clear the timeout
                 // (if the response shows the peer has synced), reset the timeout (if

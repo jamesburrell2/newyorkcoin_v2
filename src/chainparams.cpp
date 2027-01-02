@@ -115,15 +115,13 @@ public:
         //     and eventually Taproot addresses.
         //
         // BIP34/65/66 (height-in-coinbase / CLTV / strict-DER):
-        //   These require miners to change their coinbase template.  The original
-        //   NYC chain never buried these heights; activating them unilaterally
-        //   would reject blocks from v1.x miners who haven't updated.  Kept at
-        //   INT_MAX until an explicit miner-coordinated upgrade (v2.1+).
+        //   The BIP34 and BIP66 heights are those of v1.14.  BIP65 stays unburied
+        //   until a coordinated upgrade.
         consensus.BIP16Height  = 0;       // P2SH active from genesis
-        consensus.BIP34Height  = std::numeric_limits<int>::max(); // not buried
+        consensus.BIP34Height  = 8079124;
         consensus.BIP34Hash    = uint256();
         consensus.BIP65Height  = std::numeric_limits<int>::max(); // not buried
-        consensus.BIP66Height  = std::numeric_limits<int>::max(); // not buried
+        consensus.BIP66Height  = 9130324;
 
         // CSV (BIP68/112/113) and SegWit (BIP141/143/147):
         //   v2.0 - v2.1.1 enforced these from fixed heights (13,000,000 and
@@ -149,6 +147,8 @@ public:
         // Blocks before 4,800,000 used the Kimoto Gravity Well.  They are not checked
         // against DigiShield; the checkpoints fix that part of the chain.
         consensus.nDigiShieldHeight   = 4800000;
+        consensus.nDigiShieldCoinbaseMaturity = 240;
+        consensus.fStrictChainId = true;
         consensus.nPowTargetTimespan  = 60; // 2-block window at 30 s/block
         consensus.nPowTargetSpacing   = 30; // 30-second block target
 
@@ -208,12 +208,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeoutHeight = 17000000;
 
         // ── Chain work / assume-valid ────────────────────────────────────────
-        // Set to zero for Phase 2 clean start. Update before mainnet release.
-        consensus.nMinimumChainWork  = uint256S("0x00");
-        // Use last known-good checkpoint as assumevalid to skip script checks
-        // on the full historical chain (speeds up IBD significantly).
+        // Both are for block 13,300,000 (2026-12-19), from a sync that started at block 0
+        // and checked every signature.  Update them for each release.
+        consensus.nMinimumChainWork  = uint256S(
+            "0x0000000000000000000000000000000000000000000000615d8e947f10bc2353");
+        // Signatures up to this block are not checked again (speeds up the first sync).
         consensus.defaultAssumeValid = uint256S(
-            "0xfbadb1e438a76d382ba67218230d5a703b105536c55153a7d0ff99c394bfe9e4"); // block 6995462
+            "0xb3ad808e3f36784882bae11667b43900dd80bd52025be706ade2a832b9103021"); // block 13300000
 
         // ── Network magic ────────────────────────────────────────────────────
         // NOTE: The user specification was 0xF5F5F5F5.  All known NYC mainnet
@@ -285,13 +286,26 @@ public:
                 {6000000, uint256S("0xa787bf658bc15817e67dd9e0baee8a5cebea0a02ef13ae04eec2b4d9a557499b")},
                 {6500000, uint256S("0x75ce456f6e5d286748f822c468e2011a36d34a3d2373cdbde0f422e46137d40d")},
                 {6995462, uint256S("0xfbadb1e438a76d382ba67218230d5a703b105536c55153a7d0ff99c394bfe9e4")},
+                {7500000, uint256S("0xec7d92ba538fd62888d029f295f7aa95e4001cd5e55e00644fc7192390d0cb0f")},
+                {8000000, uint256S("0xc645f0dd258c4ab0ce12eac28ec5c089d0846a2431a7e6024acb5e17eca7be5e")},
+                {8500000, uint256S("0xe8e67d9f8dd9df7e8fbcc7a8536e6eb26fea5ee379882b056fd0aabc8378af5a")},
+                {9000000, uint256S("0x972b73192f547d14e0aae6f4b6637ade3c6a3a61e8bbd6dfdcb67411dfaace24")},
+                {9500000, uint256S("0x2c911a6963ecb7de29c12207c56fe6cd1f48fbd42fb6a5fdac6e9f425e1d70a5")},
+                {10000000, uint256S("0xd29b23da0bec644d4e2f9a489ccc8515a44c00fdcf98804704ab0d3801190fff")},
+                {10500000, uint256S("0xe9825735ae855925ea41eb66f1a9c4dabcde68bd04e34eca508b5737bb8842aa")},
+                {11000000, uint256S("0xbd9519d010a4701772542cc06966b6592d8b36f62c18fd4b4ec75a40469b83a5")},
+                {11500000, uint256S("0xe94ea6db4f9c57f0ed452317991a82280197ebe34c08ee7a1eded8a41c07e76b")},
+                {12000000, uint256S("0x1a6f26cd6ef6740fb06e2f27621e067411ae1a9f80f011c4961e2a418603b00b")},
+                {12500000, uint256S("0x3eda3250dd70d4ace25e185bc3c22a936134ad78e775cd9a696b8e94aa742f99")},
+                {13000000, uint256S("0x126d84572c7f6b67e709d1d0d6b1e1b50254187a80422e41876ae70181ad0ef0")},
+                {13300000, uint256S("0xb3ad808e3f36784882bae11667b43900dd80bd52025be706ade2a832b9103021")},
             }
         };
 
         chainTxData = ChainTxData{
-            /* nTime    */ 1607818279,
-            /* nTxCount */ 8159532,
-            /* dTxRate  */ 7000.0,
+            /* nTime    */ 1797691071,
+            /* nTxCount */ 15283019,
+            /* dTxRate  */ 0.0342, // per second
         };
     }
 };
@@ -558,6 +572,10 @@ public:
 
         consensus.nMinimumChainWork  = uint256{};
         consensus.defaultAssumeValid = uint256{};
+        consensus.mweb_pegout_feature_activation_height = 0;
+        consensus.mweb_extradata_feature_activation_height = 0;
+        // An output frozen by Litecoin, kept here for its tests only
+        consensus.frozen_mweb_output_ids = {uint256(ParseHex("2f3a08d9f5ef5f388386c11efe935394b14b524220cff4ec5c81942b82e694f7"))};
 
         pchMessageStart[0] = 0xfa;
         pchMessageStart[1] = 0xbf;

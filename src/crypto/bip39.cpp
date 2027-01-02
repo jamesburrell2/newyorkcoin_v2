@@ -445,14 +445,23 @@ std::vector<uint8_t> MnemonicToSeed(const std::string& mnemonic,
     // BIP39: salt = "mnemonic" + passphrase
     std::string salt_str = std::string("mnemonic") + passphrase;
 
-    const uint8_t* pwd  = reinterpret_cast<const uint8_t*>(mnemonic.c_str());
+    // Words are separated by single spaces, however they were typed. Otherwise the same
+    // phrase with an extra space would open a different wallet.
+    std::string phrase;
+    for (const std::string& word : SplitWords(mnemonic)) {
+        if (!phrase.empty()) phrase += ' ';
+        phrase += word;
+    }
+
+    const uint8_t* pwd  = reinterpret_cast<const uint8_t*>(phrase.c_str());
     const uint8_t* salt = reinterpret_cast<const uint8_t*>(salt_str.c_str());
 
     std::vector<uint8_t> seed(64);
-    PBKDF2_HMAC_SHA512(pwd,  mnemonic.size(),
+    PBKDF2_HMAC_SHA512(pwd,  phrase.size(),
                        salt, salt_str.size(),
                        2048,
                        seed.data(), 64);
+    memory_cleanse(&phrase[0], phrase.size());
     return seed;
 }
 

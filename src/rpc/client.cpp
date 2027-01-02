@@ -45,6 +45,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "sendtoaddress", 10, "verbose"},
     { "settxfee", 0, "amount" },
     { "sethdseed", 0, "newkeypool" },
+    { "generatemnemonic", 0, "words" },
+    { "importmnemonic", 2, "newkeypool" },
     { "getreceivedbyaddress", 1, "minconf" },
     { "getreceivedbylabel", 1, "minconf" },
     { "listreceivedbyaddress", 0, "minconf" },
